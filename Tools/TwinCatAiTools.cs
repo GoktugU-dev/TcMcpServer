@@ -86,9 +86,10 @@ public class TwinCatAiTools
     [Description("Open a TwinCAT 3 solution (.sln) in Visual Studio / TcXaeShell or attach to an existing running instance.")]
     public async Task<string> TwinCatOpenSolution(
         [Description("Full path to the TwinCAT solution file (.sln)")] string solutionPath,
+        [Description("Whether to show the Visual Studio IDE window on screen (default false for background mode)")] bool visible = false,
         CancellationToken ct = default)
     {
-        var result = await _aiService.OpenSolutionAsync(solutionPath, ct);
+        var result = await _aiService.OpenSolutionAsync(solutionPath, visible, ct);
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 

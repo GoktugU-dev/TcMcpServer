@@ -204,7 +204,7 @@ public class TwinCatAdsService : ITwinCatAdsService
         }
     }
 
-    public Task<List<AdsSymbolInfo>> BrowseSymbolsAsync(string? filter = null, string? netId = null, int? port = null, CancellationToken ct = default)
+    public Task<List<AdsSymbolInfo>> BrowseSymbolsAsync(string? filter = null, string? netId = null, int? port = null, int maxDepth = 6, int limit = 1000, CancellationToken ct = default)
     {
         var addr = ResolveAddress(netId, port);
         var result = new List<AdsSymbolInfo>();
@@ -215,15 +215,34 @@ public class TwinCatAdsService : ITwinCatAdsService
             client.Connect(addr.NetId, addr.Port);
 
             var loader = SymbolLoaderFactory.Create(client, SymbolLoaderSettings.Default);
-            var symbols = loader.Symbols;
+            TraverseSymbols(loader.Symbols, filter, result, currentDepth: 1, maxDepth: Math.Max(1, maxDepth), limit: Math.Max(1, limit));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error browsing symbols on {NetId}:{Port}", addr.NetId, addr.Port);
+        }
 
-            foreach (var s in symbols)
+        return Task.FromResult(result);
+    }
+
+    private static void TraverseSymbols(
+        IEnumerable<ISymbol> symbols,
+        string? filter,
+        List<AdsSymbolInfo> result,
+        int currentDepth,
+        int maxDepth,
+        int limit)
+    {
+        if (currentDepth > maxDepth || result.Count >= limit) return;
+
+        foreach (var s in symbols)
+        {
+            if (result.Count >= limit) break;
+
+            bool matches = filter == null || s.InstancePath.Contains(filter, StringComparison.OrdinalIgnoreCase);
+
+            if (matches)
             {
-                if (filter != null && !s.InstancePath.Contains(filter, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
                 object? curVal = null;
                 try
                 {
@@ -246,20 +265,21 @@ public class TwinCatAdsService : ITwinCatAdsService
                     CurrentValue: curVal
                 ));
             }
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error browsing symbols on {NetId}:{Port}", addr.NetId, addr.Port);
-        }
 
-        return Task.FromResult(result);
+            // Recurse into sub-symbols (POUs, GVLs, Structs)
+            if (s.SubSymbols != null && s.SubSymbols.Count > 0 && currentDepth < maxDepth)
+            {
+                TraverseSymbols(s.SubSymbols, filter, result, currentDepth + 1, maxDepth, limit);
+            }
+        }
     }
 
     private static object ConvertValue(object raw, IDataType? targetType)
     {
+        object baseVal = raw;
         if (raw is JsonElement elem)
         {
-            return elem.ValueKind switch
+            baseVal = elem.ValueKind switch
             {
                 JsonValueKind.True => true,
                 JsonValueKind.False => false,
@@ -270,7 +290,36 @@ public class TwinCatAdsService : ITwinCatAdsService
             };
         }
 
-        return raw;
+        if (targetType == null)
+        {
+            return baseVal;
+        }
+
+        string typeName = targetType.Name.ToUpperInvariant();
+
+        try
+        {
+            return typeName switch
+            {
+                "BOOL" => Convert.ToBoolean(baseVal),
+                "BYTE" or "USINT" => Convert.ToByte(baseVal),
+                "SINT" => Convert.ToSByte(baseVal),
+                "INT" => Convert.ToInt16(baseVal),
+                "UINT" or "WORD" => Convert.ToUInt16(baseVal),
+                "DINT" => Convert.ToInt32(baseVal),
+                "UDINT" or "DWORD" => Convert.ToUInt32(baseVal),
+                "LINT" => Convert.ToInt64(baseVal),
+                "ULINT" or "LWORD" => Convert.ToUInt64(baseVal),
+                "REAL" => Convert.ToSingle(baseVal),
+                "LREAL" => Convert.ToDouble(baseVal),
+                "STRING" or "WSTRING" => Convert.ToString(baseVal) ?? string.Empty,
+                _ => baseVal
+            };
+        }
+        catch
+        {
+            return baseVal;
+        }
     }
 
     public Task<AdsStateResult> PlcStartAsync(string? netId = null, int port = 851, CancellationToken ct = default)
@@ -799,6 +848,52 @@ public class TwinCatAdsService : ITwinCatAdsService
         {
             _logger.LogError(ex, "Failed to take symbols snapshot on {NetId}:{Port}", addr.NetId, addr.Port);
             return new AdsSnapshotResult(false, DateTime.UtcNow, addr.NetId.ToString(), addr.Port, new(), null, ex.Message);
+        }
+    }
+
+    public async Task<AdsWatchResult> WatchSymbolsAsync(
+        IEnumerable<string> symbolNames,
+        Dictionary<string, object?>? baselineValues = null,
+        string? netId = null,
+        int? port = null,
+        CancellationToken ct = default)
+    {
+        var addr = ResolveAddress(netId, port);
+        try
+        {
+            var readRes = await ReadSymbolsMultiAsync(symbolNames, netId, port, ct);
+            var changes = new List<AdsSymbolChange>();
+
+            foreach (var (name, val) in readRes.Values)
+            {
+                object? oldVal = null;
+                bool hasBaseline = baselineValues != null && baselineValues.TryGetValue(name, out oldVal);
+                bool changed = hasBaseline && !Equals(oldVal?.ToString(), val?.ToString());
+
+                changes.Add(new AdsSymbolChange(
+                    SymbolName: name,
+                    OldValue: oldVal,
+                    NewValue: val,
+                    TypeName: val?.GetType().Name,
+                    Changed: changed
+                ));
+            }
+
+            int changedCount = changes.Count(c => c.Changed);
+            return new AdsWatchResult(
+                Success: readRes.Success,
+                Timestamp: DateTime.UtcNow,
+                TotalWatched: readRes.Values.Count,
+                ChangedCount: changedCount,
+                Changes: changes,
+                CurrentValues: readRes.Values,
+                ErrorMessage: readRes.Success ? null : string.Join("; ", readRes.Errors.Values)
+            );
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to watch symbols on {NetId}:{Port}", addr.NetId, addr.Port);
+            return new AdsWatchResult(false, DateTime.UtcNow, 0, 0, new(), new(), ex.Message);
         }
     }
 }

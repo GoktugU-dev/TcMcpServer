@@ -123,13 +123,31 @@ public record AdsSnapshotResult(
     string? ErrorMessage = null
 );
 
+public record AdsSymbolChange(
+    string SymbolName,
+    object? OldValue,
+    object? NewValue,
+    string? TypeName,
+    bool Changed
+);
+
+public record AdsWatchResult(
+    bool Success,
+    DateTime Timestamp,
+    int TotalWatched,
+    int ChangedCount,
+    List<AdsSymbolChange> Changes,
+    Dictionary<string, object?> CurrentValues,
+    string? ErrorMessage = null
+);
+
 public interface ITwinCatAdsService
 {
     Task<AdsStateResult> GetStateAsync(string? netId = null, int? port = null, CancellationToken ct = default);
     Task<AdsStateResult> SetStateAsync(string targetState, string? netId = null, int? port = null, CancellationToken ct = default);
     Task<AdsReadResult> ReadSymbolAsync(string symbolName, string? netId = null, int? port = null, CancellationToken ct = default);
     Task<AdsWriteResult> WriteSymbolAsync(string symbolName, object value, string? netId = null, int? port = null, CancellationToken ct = default);
-    Task<List<AdsSymbolInfo>> BrowseSymbolsAsync(string? filter = null, string? netId = null, int? port = null, CancellationToken ct = default);
+    Task<List<AdsSymbolInfo>> BrowseSymbolsAsync(string? filter = null, string? netId = null, int? port = null, int maxDepth = 6, int limit = 1000, CancellationToken ct = default);
 
     // PLC Runtime Control
     Task<AdsStateResult> PlcStartAsync(string? netId = null, int port = 851, CancellationToken ct = default);
@@ -159,6 +177,7 @@ public interface ITwinCatAdsService
     Task<EventLoggerAlarmsResult> GetActiveAlarmsAsync(string? netId = null, int port = 10000, CancellationToken ct = default);
     Task<AdsStateResult> ConfirmAlarmAsync(uint eventId, string? eventClass = null, string? netId = null, int port = 10000, CancellationToken ct = default);
 
-    // Diagnostic Snapshot
+    // Diagnostic Snapshot & Live Watch
     Task<AdsSnapshotResult> SnapshotSymbolsAsync(IEnumerable<string> symbolNames, string? outputPath = null, string? netId = null, int port = 851, CancellationToken ct = default);
+    Task<AdsWatchResult> WatchSymbolsAsync(IEnumerable<string> symbolNames, Dictionary<string, object?>? baselineValues = null, string? netId = null, int? port = null, CancellationToken ct = default);
 }

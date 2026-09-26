@@ -23,6 +23,7 @@ public class TwinCatAiService : ITwinCatAiService
     private DTE? _activeDte;
     private string? _activeSolutionPath;
     private bool _ownsDteInstance;
+    private int _ownedDteProcessId;
 
     public TwinCatAiService(ILogger<TwinCatAiService> logger)
     {
@@ -48,18 +49,47 @@ public class TwinCatAiService : ITwinCatAiService
         string pC = @"C:\TwinCAT\3.1\Components\Base\PrjTemplate\TwinCAT Project.tsproj";
         if (File.Exists(pC)) return pC;
 
-        // 4. Registry check
+        // 4. TwinCAT 4026+ ProgramData directory
         try
         {
-            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Beckhoff\TwinCAT3");
-            var val = key?.GetValue("TwinCATDir") as string;
-            if (!string.IsNullOrEmpty(val))
-            {
-                string pReg = Path.Combine(val, "3.1", "Components", "Base", "PrjTemplate", "TwinCAT Project.tsproj");
-                if (File.Exists(pReg)) return pReg;
-            }
+            string programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            string pData = Path.Combine(programData, "Beckhoff", "TwinCAT3", "Components", "Base", "PrjTemplate", "TwinCAT Project.tsproj");
+            if (File.Exists(pData)) return pData;
+
+            string pDataAlt = Path.Combine(programData, "Beckhoff", "TwinCAT", "3.1", "Components", "Base", "PrjTemplate", "TwinCAT Project.tsproj");
+            if (File.Exists(pDataAlt)) return pDataAlt;
         }
         catch { }
+
+        // 5. 64-bit Program Files (native VS 2022 / 64-bit installations)
+        try
+        {
+            string pf64 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            string pPf64 = Path.Combine(pf64, "Beckhoff", "TwinCAT", "3.1", "Components", "Base", "PrjTemplate", "TwinCAT Project.tsproj");
+            if (File.Exists(pPf64)) return pPf64;
+        }
+        catch { }
+
+        // 6. Registry check (32-bit and 64-bit views)
+        string[] regSubKeys = [
+            @"SOFTWARE\WOW6432Node\Beckhoff\TwinCAT3",
+            @"SOFTWARE\Beckhoff\TwinCAT3"
+        ];
+
+        foreach (var subKey in regSubKeys)
+        {
+            try
+            {
+                using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(subKey);
+                var val = key?.GetValue("TwinCATDir") as string;
+                if (!string.IsNullOrEmpty(val))
+                {
+                    string pReg = Path.Combine(val, "3.1", "Components", "Base", "PrjTemplate", "TwinCAT Project.tsproj");
+                    if (File.Exists(pReg)) return pReg;
+                }
+            }
+            catch { }
+        }
 
         return null;
     }
@@ -514,7 +544,10 @@ public class TwinCatAiService : ITwinCatAiService
         });
     }
 
-    public async Task<TwinCatActionResult> OpenSolutionAsync(string solutionPath, CancellationToken ct = default)
+    public Task<TwinCatActionResult> OpenSolutionAsync(string solutionPath, CancellationToken ct = default)
+        => OpenSolutionAsync(solutionPath, visible: false, ct);
+
+    public async Task<TwinCatActionResult> OpenSolutionAsync(string solutionPath, bool visible, CancellationToken ct = default)
     {
         if (!File.Exists(solutionPath))
         {
@@ -523,27 +556,62 @@ public class TwinCatAiService : ITwinCatAiService
 
         string fullPath = Path.GetFullPath(solutionPath);
 
-        Console.Error.WriteLine($"[TwinCatAiService] OpenSolutionAsync requested for: {fullPath}");
+        Console.Error.WriteLine($"[TwinCatAiService] OpenSolutionAsync requested for: {fullPath} (visible: {visible})");
         return await _staRunner.RunAsync(() =>
         {
             try
             {
-                // Check if already open
-                if (_activeDte != null && string.Equals(_activeSolutionPath, fullPath, StringComparison.OrdinalIgnoreCase))
+                // Check if already open and still alive
+                if (_activeDte != null)
                 {
-                    Console.Error.WriteLine("[TwinCatAiService] Solution is already active in cached DTE.");
-                    return new TwinCatActionResult(true, $"Solution is already open in Visual Studio: {fullPath}");
+                    try
+                    {
+                        _ = _activeDte.Name;
+                        if (string.Equals(_activeSolutionPath, fullPath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Console.Error.WriteLine("[TwinCatAiService] Solution is already active in cached DTE.");
+                            if (visible)
+                            {
+                                try { _activeDte.MainWindow.Visible = true; } catch { }
+                            }
+                            return new TwinCatActionResult(true, $"Solution is already open in Visual Studio: {fullPath}");
+                        }
+                    }
+                    catch
+                    {
+                        Console.Error.WriteLine("[TwinCatAiService] Cached DTE COM reference is disconnected or stale. Resetting.");
+                        _activeDte = null;
+                        _activeSolutionPath = null;
+                        _ownsDteInstance = false;
+                        _ownedDteProcessId = 0;
+                    }
                 }
 
                 Console.Error.WriteLine("[TwinCatAiService] Checking running DTE...");
                 var runningDte = FindRunningDte(fullPath);
                 if (runningDte != null)
                 {
+                    if (_activeDte != null && _ownsDteInstance && _activeDte != runningDte)
+                    {
+                        Console.Error.WriteLine("[TwinCatAiService] Cleaning up previously owned background DTE before attaching to running DTE...");
+                        CleanupActiveDte(forceQuitIfOwned: true);
+                    }
+
                     Console.Error.WriteLine("[TwinCatAiService] Attached to running DTE instance.");
                     _activeDte = runningDte;
                     _activeSolutionPath = fullPath;
                     _ownsDteInstance = false;
+                    if (visible)
+                    {
+                        try { runningDte.MainWindow.Visible = true; } catch { }
+                    }
                     return new TwinCatActionResult(true, $"Attached to already running Visual Studio instance for {Path.GetFileName(fullPath)}");
+                }
+
+                if (_activeDte != null && _ownsDteInstance)
+                {
+                    Console.Error.WriteLine("[TwinCatAiService] Cleaning up previously owned background DTE before creating new instance for different solution...");
+                    CleanupActiveDte(forceQuitIfOwned: true);
                 }
 
                 Console.Error.WriteLine("[TwinCatAiService] Creating new DTE instance via Activator...");
@@ -554,8 +622,25 @@ public class TwinCatAiService : ITwinCatAiService
                     return new TwinCatActionResult(false, "Could not launch Visual Studio / TcXaeShell instance. Verify VS 2022 / 2019 installation.");
                 }
 
-                Console.Error.WriteLine("[TwinCatAiService] DTE created. Setting MainWindow.Visible...");
-                dte.MainWindow.Visible = true;
+                int pid = 0;
+                try
+                {
+                    GetWindowThreadProcessId((IntPtr)dte.MainWindow.HWnd, out uint procId);
+                    pid = (int)procId;
+                    Console.Error.WriteLine($"[TwinCatAiService] Spawned DTE Process ID: {pid}");
+                }
+                catch (Exception ex)
+                {
+                    Console.Error.WriteLine($"[TwinCatAiService] Could not determine DTE PID: {ex.Message}");
+                }
+
+                Console.Error.WriteLine($"[TwinCatAiService] DTE created. Setting MainWindow.Visible = {visible}.");
+                try
+                {
+                    dte.MainWindow.Visible = visible;
+                }
+                catch { }
+
                 Console.Error.WriteLine("[TwinCatAiService] Opening solution in DTE...");
                 dte.Solution.Open(fullPath);
                 Console.Error.WriteLine("[TwinCatAiService] Solution opened successfully.");
@@ -563,6 +648,7 @@ public class TwinCatAiService : ITwinCatAiService
                 _activeDte = dte;
                 _activeSolutionPath = fullPath;
                 _ownsDteInstance = true;
+                _ownedDteProcessId = pid;
 
                 return new TwinCatActionResult(true, $"Successfully opened solution {Path.GetFileName(fullPath)} in new Visual Studio instance.");
             }
@@ -630,9 +716,22 @@ public class TwinCatAiService : ITwinCatAiService
                         Column: item.Column,
                         Project: item.Project
                     ));
+
+                    if (Marshal.IsComObject(item)) Marshal.ReleaseComObject(item);
                 }
 
-                bool success = errorCount == 0 && solutionBuild.LastBuildInfo == 0;
+                int lastBuildInfo = 0;
+                try
+                {
+                    lastBuildInfo = solutionBuild.LastBuildInfo;
+                }
+                catch { }
+
+                if (Marshal.IsComObject(errorItems)) Marshal.ReleaseComObject(errorItems);
+                if (Marshal.IsComObject(errorList)) Marshal.ReleaseComObject(errorList);
+                if (Marshal.IsComObject(solutionBuild)) Marshal.ReleaseComObject(solutionBuild);
+
+                bool success = errorCount == 0 && lastBuildInfo == 0;
                 string summary = success
                     ? $"Build succeeded with {warningCount} warning(s)."
                     : $"Build failed with {errorCount} error(s) and {warningCount} warning(s).";
@@ -646,6 +745,14 @@ public class TwinCatAiService : ITwinCatAiService
                 {
                     new("Error", ex.Message, null, 0, 0, null)
                 }, ex.Message);
+            }
+            finally
+            {
+                if (_ownsDteInstance && _activeDte != null)
+                {
+                    Console.Error.WriteLine("[TwinCatAiService] Build finished. Cleaning up background DTE to release file locks.");
+                    CleanupActiveDte(forceQuitIfOwned: true);
+                }
             }
         });
     }
@@ -751,17 +858,8 @@ public class TwinCatAiService : ITwinCatAiService
         {
             try
             {
-                if (_activeDte != null)
-                {
-                    _activeDte.Solution.Close(false);
-                    if (_ownsDteInstance)
-                    {
-                        _activeDte.Quit();
-                    }
-                    _activeDte = null;
-                    _activeSolutionPath = null;
-                }
-                return new TwinCatActionResult(true, "Solution closed.");
+                CleanupActiveDte(forceQuitIfOwned: true);
+                return new TwinCatActionResult(true, "Solution closed successfully.");
             }
             catch (Exception ex)
             {
@@ -1662,37 +1760,86 @@ public class TwinCatAiService : ITwinCatAiService
 
     private static DTE? FindRunningDte(string solutionPath)
     {
-        GetRunningObjectTable(0, out var rot);
-        CreateBindCtx(0, out var bindCtx);
-        rot.EnumRunning(out var enumMoniker);
+        IRunningObjectTable? rot = null;
+        IBindCtx? bindCtx = null;
+        IEnumMoniker? enumMoniker = null;
+        IntPtr pFetched = Marshal.AllocHGlobal(sizeof(int));
 
-        var monikers = new IMoniker[1];
-        while (enumMoniker.Next(1, monikers, IntPtr.Zero) == 0)
+        try
         {
-            monikers[0].GetDisplayName(bindCtx, null, out var displayName);
-            if (displayName.Contains("VisualStudio.DTE", StringComparison.OrdinalIgnoreCase) ||
-                displayName.Contains("TcXaeShell.DTE", StringComparison.OrdinalIgnoreCase))
+            string targetNormalized = Path.GetFullPath(solutionPath);
+            int hrRot = GetRunningObjectTable(0, out rot);
+            Console.Error.WriteLine($"[FindRunningDte] GetRunningObjectTable hr={hrRot}, rot={rot != null}");
+            if (hrRot != 0 || rot == null) return null;
+
+            int hrCtx = CreateBindCtx(0, out bindCtx);
+            rot.EnumRunning(out enumMoniker);
+            Console.Error.WriteLine($"[FindRunningDte] EnumRunning enumMoniker={enumMoniker != null}");
+            if (enumMoniker == null) return null;
+
+            var monikers = new IMoniker[1];
+
+            while (enumMoniker.Next(1, monikers, pFetched) == 0)
             {
-                Console.Error.WriteLine($"[FindRunningDte] Found VS Moniker: {displayName}");
-                rot.GetObject(monikers[0], out var runningObject);
-                if (runningObject is DTE dte)
+                var moniker = monikers[0];
+                try
                 {
-                    try
+                    moniker.GetDisplayName(bindCtx, null, out var displayName);
+                    if (!string.IsNullOrEmpty(displayName))
                     {
-                        string? solFullName = dte.Solution?.FullName;
-                        Console.Error.WriteLine($"[FindRunningDte] DTE Solution: '{solFullName}' vs target '{solutionPath}'");
-                        if (string.Equals(solFullName, solutionPath, StringComparison.OrdinalIgnoreCase))
+                        Console.Error.WriteLine($"[FindRunningDte] ROT Moniker: {displayName}");
+                    }
+
+                    if (displayName.Contains("VisualStudio", StringComparison.OrdinalIgnoreCase) ||
+                        displayName.Contains("TcXaeShell", StringComparison.OrdinalIgnoreCase) ||
+                        displayName.Contains("DTE", StringComparison.OrdinalIgnoreCase))
+                    {
+                        Console.Error.WriteLine($"[FindRunningDte] Found Matching VS Moniker: {displayName}");
+                        rot.GetObject(moniker, out var runningObject);
+                        if (runningObject is DTE dte)
                         {
-                            return dte;
+                            try
+                            {
+                                string? solFullName = dte.Solution?.FullName;
+                                if (!string.IsNullOrEmpty(solFullName))
+                                {
+                                    string openNormalized = Path.GetFullPath(solFullName);
+                                    Console.Error.WriteLine($"[FindRunningDte] DTE Solution: '{openNormalized}' vs target '{targetNormalized}'");
+                                    if (string.Equals(openNormalized, targetNormalized, StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        Console.Error.WriteLine("[FindRunningDte] Matched open solution in Visual Studio!");
+                                        return dte;
+                                    }
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                Console.Error.WriteLine($"[FindRunningDte] Error checking DTE solution: {ex.Message}");
+                            }
                         }
                     }
-                    catch (Exception ex)
+                }
+                finally
+                {
+                    if (moniker != null && Marshal.IsComObject(moniker))
                     {
-                        Console.Error.WriteLine($"[FindRunningDte] Error checking DTE solution: {ex.Message}");
+                        Marshal.ReleaseComObject(moniker);
                     }
                 }
             }
         }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[FindRunningDte] Exception during ROT lookup: {ex}");
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(pFetched);
+            if (enumMoniker != null && Marshal.IsComObject(enumMoniker)) Marshal.ReleaseComObject(enumMoniker);
+            if (bindCtx != null && Marshal.IsComObject(bindCtx)) Marshal.ReleaseComObject(bindCtx);
+            if (rot != null && Marshal.IsComObject(rot)) Marshal.ReleaseComObject(rot);
+        }
+
         return null;
     }
 
@@ -2036,14 +2183,68 @@ $RECYCLE.BIN/
         }
     }
 
+    private void CleanupActiveDte(bool forceQuitIfOwned = true)
+    {
+        if (_activeDte != null)
+        {
+            try
+            {
+                _activeDte.Solution?.Close(false);
+                if (_ownsDteInstance && forceQuitIfOwned)
+                {
+                    _activeDte.Quit();
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[TwinCatAiService] DTE close/quit warning: {ex.Message}");
+            }
+            finally
+            {
+                if (Marshal.IsComObject(_activeDte))
+                {
+                    Marshal.FinalReleaseComObject(_activeDte);
+                }
+                _activeDte = null;
+                _activeSolutionPath = null;
+
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+            }
+
+            if (_ownsDteInstance && _ownedDteProcessId > 0 && forceQuitIfOwned)
+            {
+                try
+                {
+                    var proc = System.Diagnostics.Process.GetProcessById(_ownedDteProcessId);
+                    if (!proc.HasExited)
+                    {
+                        if (!proc.WaitForExit(3000))
+                        {
+                            Console.Error.WriteLine($"[TwinCatAiService] Terminating lingering DTE process {_ownedDteProcessId}...");
+                            proc.Kill();
+                        }
+                    }
+                }
+                catch { }
+                _ownedDteProcessId = 0;
+            }
+            _ownsDteInstance = false;
+        }
+    }
+
     [DllImport("ole32.dll")]
     private static extern int GetRunningObjectTable(int reserved, out IRunningObjectTable prot);
 
     [DllImport("ole32.dll")]
     private static extern int CreateBindCtx(int reserved, out IBindCtx ppbc);
 
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
     public void Dispose()
     {
+        CleanupActiveDte(forceQuitIfOwned: true);
         _staRunner.Dispose();
         GC.SuppressFinalize(this);
     }

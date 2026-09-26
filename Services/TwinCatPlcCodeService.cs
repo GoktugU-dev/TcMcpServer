@@ -251,11 +251,27 @@ $"""
             {
                 declElem.ReplaceNodes(new XCData(declaration));
             }
+            else
+            {
+                var pou = doc.Descendants("POU").FirstOrDefault() ?? doc.Root;
+                pou?.AddFirst(new XElement("Declaration", new XCData(declaration)));
+            }
 
             var stElem = doc.Descendants("Implementation").Descendants("ST").FirstOrDefault();
             if (stElem != null)
             {
                 stElem.ReplaceNodes(new XCData(implementation));
+            }
+            else
+            {
+                var implElem = doc.Descendants("Implementation").FirstOrDefault();
+                if (implElem == null)
+                {
+                    implElem = new XElement("Implementation");
+                    var pou = doc.Descendants("POU").FirstOrDefault() ?? doc.Root;
+                    pou?.Add(implElem);
+                }
+                implElem.Add(new XElement("ST", new XCData(implementation)));
             }
 
             doc.Save(filePath);
@@ -996,5 +1012,183 @@ $"""
             _logger.LogError(ex, "Failed to lint PLC project {Path}", plcProjPath);
             return Task.FromResult(new PlcLintResult(false, plcProjPath, 0, 0, 0, violations, ex.Message));
         }
+    }
+
+    public Task<PlcFindReferencesResult> FindReferencesAsync(string plcProjPath, string identifier, bool matchWholeWord = true, CancellationToken ct = default)
+    {
+        var matches = new List<PlcReferenceMatch>();
+        try
+        {
+            if (string.IsNullOrWhiteSpace(identifier))
+            {
+                return Task.FromResult(new PlcFindReferencesResult(false, identifier, 0, matches, "Identifier cannot be empty."));
+            }
+
+            string projFile = ResolvePlcProj(plcProjPath);
+            string projDir = Path.GetDirectoryName(projFile)!;
+
+            string pattern = matchWholeWord
+                ? @"\b" + Regex.Escape(identifier) + @"\b"
+                : Regex.Escape(identifier);
+            var regex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+            var plcFiles = Directory.EnumerateFiles(projDir, "*.*", SearchOption.AllDirectories)
+                .Where(f => {
+                    string ext = Path.GetExtension(f).ToLowerInvariant();
+                    return ext is ".tcpou" or ".tcgvl" or ".tcdut" or ".tcio";
+                });
+
+            foreach (var file in plcFiles)
+            {
+                string relPath = Path.GetRelativePath(projDir, file);
+                string fileName = Path.GetFileNameWithoutExtension(file);
+                string ext = Path.GetExtension(file).ToUpperInvariant();
+                string itemType = ext switch
+                {
+                    ".TCPOU" => "POU",
+                    ".TCGVL" => "GVL",
+                    ".TCDUT" => "DUT",
+                    ".TCIO" => "Interface",
+                    _ => "Item"
+                };
+
+                try
+                {
+                    var doc = XDocument.Load(file);
+
+                    // Scan Declaration
+                    var declElem = doc.Descendants("Declaration").FirstOrDefault();
+                    if (declElem != null && !string.IsNullOrEmpty(declElem.Value))
+                    {
+                        var lines = declElem.Value.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+                        for (int i = 0; i < lines.Length; i++)
+                        {
+                            if (regex.IsMatch(lines[i]))
+                            {
+                                matches.Add(new PlcReferenceMatch(
+                                    FilePath: relPath,
+                                    ItemName: fileName,
+                                    ItemType: itemType,
+                                    Section: "Declaration",
+                                    LineNumber: i + 1,
+                                    LineContent: lines[i].Trim()
+                                ));
+                            }
+                        }
+                    }
+
+                    // Scan Implementation(s) (including methods)
+                    var implElems = doc.Descendants("Implementation").Descendants("ST");
+                    foreach (var stElem in implElems)
+                    {
+                        if (string.IsNullOrEmpty(stElem.Value)) continue;
+
+                        string parentMethodName = (string?)stElem.Ancestors("Method").FirstOrDefault()?.Attribute("Name") ?? "";
+                        string section = string.IsNullOrEmpty(parentMethodName) ? "Implementation" : $"Method:{parentMethodName}";
+
+                        var lines = stElem.Value.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+                        for (int i = 0; i < lines.Length; i++)
+                        {
+                            if (regex.IsMatch(lines[i]))
+                            {
+                                matches.Add(new PlcReferenceMatch(
+                                    FilePath: relPath,
+                                    ItemName: fileName,
+                                    ItemType: itemType,
+                                    Section: section,
+                                    LineNumber: i + 1,
+                                    LineContent: lines[i].Trim()
+                                ));
+                            }
+                        }
+                    }
+                }
+                catch (Exception fEx)
+                {
+                    _logger.LogWarning(fEx, "Could not scan file {File} for references", file);
+                }
+            }
+
+            return Task.FromResult(new PlcFindReferencesResult(true, identifier, matches.Count, matches));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to find references for {Id}", identifier);
+            return Task.FromResult(new PlcFindReferencesResult(false, identifier, 0, matches, ex.Message));
+        }
+    }
+
+    public async Task<PlcDiffResult> DiffSourceAsync(string plcProjPath, string itemA, string itemB, CancellationToken ct = default)
+    {
+        try
+        {
+            var resA = await ReadSourceAsync(plcProjPath, itemA, ct);
+            if (!resA.Success)
+            {
+                return new PlcDiffResult(false, itemA, itemB, "", "", new(), false, $"Could not read '{itemA}': {resA.ErrorMessage}");
+            }
+
+            var resB = await ReadSourceAsync(plcProjPath, itemB, ct);
+            if (!resB.Success)
+            {
+                return new PlcDiffResult(false, itemA, itemB, "", "", new(), false, $"Could not read '{itemB}': {resB.ErrorMessage}");
+            }
+
+            string fullA = FormatCleanSource(resA);
+            string fullB = FormatCleanSource(resB);
+
+            var diffLines = GenerateSimpleDiff(fullA, fullB);
+            bool identical = string.Equals(fullA.Trim(), fullB.Trim(), StringComparison.Ordinal);
+
+            return new PlcDiffResult(true, itemA, itemB, fullA, fullB, diffLines, identical);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to diff sources {A} and {B}", itemA, itemB);
+            return new PlcDiffResult(false, itemA, itemB, "", "", new(), false, ex.Message);
+        }
+    }
+
+    private static string FormatCleanSource(PlcSourceContent src)
+    {
+        var sb = new System.Text.StringBuilder();
+        if (!string.IsNullOrWhiteSpace(src.Declaration))
+        {
+            sb.AppendLine("// === Declaration ===");
+            sb.AppendLine(src.Declaration.Trim());
+        }
+        if (!string.IsNullOrWhiteSpace(src.Implementation))
+        {
+            sb.AppendLine();
+            sb.AppendLine("// === Implementation ===");
+            sb.AppendLine(src.Implementation.Trim());
+        }
+        return sb.ToString();
+    }
+
+    private static List<string> GenerateSimpleDiff(string textA, string textB)
+    {
+        var linesA = textA.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+        var linesB = textB.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+
+        var diff = new List<string>();
+        int max = Math.Max(linesA.Length, linesB.Length);
+
+        for (int i = 0; i < max; i++)
+        {
+            string? lA = i < linesA.Length ? linesA[i] : null;
+            string? lB = i < linesB.Length ? linesB[i] : null;
+
+            if (lA == lB)
+            {
+                diff.Add($"  {lA}");
+            }
+            else
+            {
+                if (lA != null) diff.Add($"- {lA}");
+                if (lB != null) diff.Add($"+ {lB}");
+            }
+        }
+        return diff;
     }
 }

@@ -105,6 +105,7 @@ public interface ITwinCatAiService : IDisposable
     Task<TwinCatActionResult> DeletePlcProjectAsync(string solutionPath, string plcProjectName, bool deleteFromDisk = false, CancellationToken ct = default);
     Task<TwinCatActionResult> DeleteProjectAsync(string solutionPath, string projectName, bool deleteFromDisk = false, CancellationToken ct = default);
     Task<TwinCatActionResult> OpenSolutionAsync(string solutionPath, CancellationToken ct = default);
+    Task<TwinCatActionResult> OpenSolutionAsync(string solutionPath, bool visible, CancellationToken ct = default);
     Task<TwinCatBuildResult> BuildSolutionAsync(string solutionPath, bool rebuild = false, CancellationToken ct = default);
     Task<TwinCatActionResult> ActivateConfigurationAsync(string solutionPath, bool restartInRun = true, CancellationToken ct = default);
     Task<TwinCatActionResult> CreateBootProjectAsync(string solutionPath, string? plcProjectName = null, CancellationToken ct = default);

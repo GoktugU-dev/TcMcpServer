@@ -89,11 +89,12 @@ TcMcpServer exposes **77 native MCP tools** across 15 comprehensive pillars:
 | `event_logger_get_active_alarms` | Query active alarms and events from TwinCAT EventLogger (Severity, Message, Timestamp, Source). |
 | `event_logger_confirm_alarm` | Acknowledge/confirm an active alarm in TwinCAT EventLogger or trigger alarm reset in PLC. |
 
-### 8. Diagnostic Snapshot & Recorder
+### 8. Diagnostic Snapshot & Live Watch
 
 | Tool | Description |
 | --- | --- |
 | `ads_snapshot_symbols` | Capture an instant diagnostic snapshot of specified PLC symbols and optionally save as a JSON black-box report. |
+| `ads_watch_symbols` | Monitor a list of PLC symbols, compare them against an optional baseline dictionary, and report changed values and deltas. |
 
 ### 9. AMS Route Management (`StaticRoutes.xml`)
 
@@ -178,6 +179,18 @@ TcMcpServer exposes **77 native MCP tools** across 15 comprehensive pillars:
 | `plc_add_library` | Add placeholder reference (e.g. `Tc2_Math`, `Tc3_JsonXml`). |
 | `plc_remove_library` | Remove placeholder reference from `.plcproj`. |
 | `plc_lint_project` | Run a comprehensive static analysis and architecture lint check on a PLC project (detects FB in GVL, missing qualified_only, naming violations, empty POUs). |
+| `plc_find_references` | Search and locate all references and usages of an identifier across all PLC source files (.TcPOU, .TcGVL, .TcDUT, .TcIO). |
+| `plc_diff_source` | Generate a clean Structured Text diff between two PLC items (POUs, GVLs, DUTs) without XML noise. |
+
+### 16. Advanced Fieldbus, Diagnostics & Tool Integration
+
+| Tool | Description |
+| --- | --- |
+| `twin_cat_get_ether_cat_slave_state` | Read EtherCAT AL state (INIT, PREOP, SAFEOP, OP) and active error code of a physical slave device. |
+| `twin_cat_get_ether_cat_slave_crc_counters` | Read EtherCAT slave Port 0-3 CRC error counters to diagnose physical layer cable damage or packet loss. |
+| `twin_cat_get_system_realtime_info` | Read TwinCAT Real-Time System Service status, run state, and CPU latency via ADS Port 10000. |
+| `twin_cat_read_safe_signature` | Read and verify TwinSAFE safety project signature (CRC) and target safety logic controller configuration. |
+| `twin_cat_compare_projects` | Compare two TwinCAT project or source files using Beckhoff `TcProjectCompare.exe`. |
 
 ---
 

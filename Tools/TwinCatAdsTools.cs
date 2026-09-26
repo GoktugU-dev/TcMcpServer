@@ -66,14 +66,16 @@ public class TwinCatAdsTools
     }
 
     [McpServerTool]
-    [Description("Browse symbols and data types available in the TwinCAT PLC runtime.")]
+    [Description("Browse symbols and data types available in the TwinCAT PLC runtime, recursively traversing nested structures and POUs.")]
     public async Task<string> AdsBrowseSymbols(
         [Description("Optional substring filter to match symbol names (e.g., 'MAIN', 'GVL', 'Motor')")] string? filter = null,
         [Description("AMS NetId of target system (leave empty or null for Local)")] string? amsNetId = null,
         [Description("ADS Port (default 851 for PLC runtime 1)")] int? port = 851,
+        [Description("Maximum depth to traverse nested symbols/structures (default 6)")] int maxDepth = 6,
+        [Description("Maximum number of symbols to return (default 1000)")] int limit = 1000,
         CancellationToken ct = default)
     {
-        var result = await _adsService.BrowseSymbolsAsync(filter, amsNetId, port, ct);
+        var result = await _adsService.BrowseSymbolsAsync(filter, amsNetId, port, maxDepth, limit, ct);
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 
@@ -276,6 +278,19 @@ public class TwinCatAdsTools
         CancellationToken ct = default)
     {
         var result = await _adsService.SnapshotSymbolsAsync(symbolNames, outputPath, amsNetId, port, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Monitor a list of PLC symbols, compare them against an optional baseline dictionary, and report any changed values and deltas.")]
+    public async Task<string> AdsWatchSymbols(
+        [Description("List of PLC symbol names to watch (e.g. ['MAIN.bState', 'GVL_App.stStepProgress.nActiveStepIndex'])")] List<string> symbolNames,
+        [Description("Optional dictionary of previous/baseline symbol values to compute deltas against")] Dictionary<string, object?>? baselineValues = null,
+        [Description("AMS NetId of target system (leave empty for Local)")] string? amsNetId = null,
+        [Description("ADS Port (default 851 for PLC runtime 1)")] int? port = 851,
+        CancellationToken ct = default)
+    {
+        var result = await _adsService.WatchSymbolsAsync(symbolNames, baselineValues, amsNetId, port, ct);
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 }

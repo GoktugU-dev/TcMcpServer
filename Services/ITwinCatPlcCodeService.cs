@@ -47,6 +47,34 @@ public record PlcLintResult(
     string? ErrorMessage = null
 );
 
+public record PlcReferenceMatch(
+    string FilePath,
+    string ItemName,
+    string ItemType,
+    string Section, // "Declaration" or "Implementation"
+    int LineNumber,
+    string LineContent
+);
+
+public record PlcFindReferencesResult(
+    bool Success,
+    string Identifier,
+    int TotalMatches,
+    System.Collections.Generic.List<PlcReferenceMatch> Matches,
+    string? ErrorMessage = null
+);
+
+public record PlcDiffResult(
+    bool Success,
+    string LeftItem,
+    string RightItem,
+    string LeftSource,
+    string RightSource,
+    System.Collections.Generic.List<string> DiffLines,
+    bool AreIdentical,
+    string? ErrorMessage = null
+);
+
 public interface ITwinCatPlcCodeService
 {
     Task<PlcItemResult> AddPouAsync(string plcProjPath, string name, string declaration, string implementation, string? innerXml = null, string folder = "POUs", CancellationToken ct = default);
@@ -63,6 +91,10 @@ public interface ITwinCatPlcCodeService
 
     // Code Quality & Linting
     Task<PlcLintResult> LintProjectAsync(string plcProjPath, CancellationToken ct = default);
+
+    // Cross-Reference & Source Diff
+    Task<PlcFindReferencesResult> FindReferencesAsync(string plcProjPath, string identifier, bool matchWholeWord = true, CancellationToken ct = default);
+    Task<PlcDiffResult> DiffSourceAsync(string plcProjPath, string itemA, string itemB, CancellationToken ct = default);
 
     // Library Management
     Task<System.Collections.Generic.List<PlcLibraryInfo>> ListLibrariesAsync(string plcProjPath, CancellationToken ct = default);

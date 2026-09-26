@@ -242,4 +242,28 @@ public class TwinCatPlcCodeTools
         var result = await _codeService.LintProjectAsync(plcProjectPath, ct);
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
+
+    [McpServerTool]
+    [Description("Find all references and usages of an identifier (variable, POU, DUT, method) across all PLC source files (.TcPOU, .TcGVL, .TcDUT, .TcIO).")]
+    public async Task<string> PlcFindReferences(
+        [Description("Full path to the .plcproj file or PLC project directory")] string plcProjectPath,
+        [Description("Identifier or symbol name to search for (e.g. 'stStepProgress', 'fbMotor', 'bStart')")] string identifier,
+        [Description("Whether to match exact whole words only (default true)")] bool matchWholeWord = true,
+        CancellationToken ct = default)
+    {
+        var result = await _codeService.FindReferencesAsync(plcProjectPath, identifier, matchWholeWord, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Generate a clean Structured Text diff between two PLC items (POUs, GVLs, DUTs) without XML noise.")]
+    public async Task<string> PlcDiffSource(
+        [Description("Full path to the .plcproj file or PLC project directory")] string plcProjectPath,
+        [Description("Name of the first PLC item (e.g. 'MAIN' or 'FB_Motor_V1')")] string itemA,
+        [Description("Name of the second PLC item (e.g. 'MAIN_Backup' or 'FB_Motor_V2')")] string itemB,
+        CancellationToken ct = default)
+    {
+        var result = await _codeService.DiffSourceAsync(plcProjectPath, itemA, itemB, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
 }
