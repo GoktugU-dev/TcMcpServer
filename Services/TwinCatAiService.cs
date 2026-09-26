@@ -1,11 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Xml.Linq;
 using EnvDTE;
 using EnvDTE80;
 using Microsoft.Extensions.Logging;
@@ -24,6 +27,491 @@ public class TwinCatAiService : ITwinCatAiService
     public TwinCatAiService(ILogger<TwinCatAiService> logger)
     {
         _logger = logger;
+    }
+
+    public static string? FindTwinCatProjectTemplate()
+    {
+        // 1. Environment variable TWINCAT3DIR
+        string? tc3Dir = Environment.GetEnvironmentVariable("TWINCAT3DIR");
+        if (!string.IsNullOrEmpty(tc3Dir))
+        {
+            string p = Path.Combine(tc3Dir, "Components", "Base", "PrjTemplate", "TwinCAT Project.tsproj");
+            if (File.Exists(p)) return p;
+        }
+
+        // 2. Program Files (x86)
+        string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string pPf = Path.Combine(pf86, "Beckhoff", "TwinCAT", "3.1", "Components", "Base", "PrjTemplate", "TwinCAT Project.tsproj");
+        if (File.Exists(pPf)) return pPf;
+
+        // 3. Default C:\TwinCAT\3.1
+        string pC = @"C:\TwinCAT\3.1\Components\Base\PrjTemplate\TwinCAT Project.tsproj";
+        if (File.Exists(pC)) return pC;
+
+        // 4. Registry check
+        try
+        {
+            using var key = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"SOFTWARE\WOW6432Node\Beckhoff\TwinCAT3");
+            var val = key?.GetValue("TwinCATDir") as string;
+            if (!string.IsNullOrEmpty(val))
+            {
+                string pReg = Path.Combine(val, "3.1", "Components", "Base", "PrjTemplate", "TwinCAT Project.tsproj");
+                if (File.Exists(pReg)) return pReg;
+            }
+        }
+        catch { }
+
+        return null;
+    }
+
+    public async Task<TwinCatActionResult> CreateSolutionAsync(
+        string solutionFolder,
+        string solutionName,
+        string? projectName = null,
+        bool addPlcProject = true,
+        string? plcProjectName = null,
+        string plcTemplate = "Standard PLC Template",
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(solutionFolder))
+            return new TwinCatActionResult(false, "solutionFolder cannot be empty.");
+        if (string.IsNullOrWhiteSpace(solutionName))
+            return new TwinCatActionResult(false, "solutionName cannot be empty.");
+
+        string pureSolutionName = Path.GetFileNameWithoutExtension(solutionName.Trim());
+        string actualProjectName = string.IsNullOrWhiteSpace(projectName) ? pureSolutionName : projectName.Trim();
+        string actualPlcName = string.IsNullOrWhiteSpace(plcProjectName) ? "PLC1" : plcProjectName.Trim();
+        string actualPlcTemplate = string.IsNullOrWhiteSpace(plcTemplate) ? "Standard PLC Template" : plcTemplate.Trim();
+
+        string? templatePath = FindTwinCatProjectTemplate();
+        if (templatePath == null || !File.Exists(templatePath))
+        {
+            return new TwinCatActionResult(false,
+                "TwinCAT Project.tsproj template not found. Verify TwinCAT 3.1 installation and TWINCAT3DIR environment variable.");
+        }
+
+        string fullFolder = Path.GetFullPath(solutionFolder);
+
+        Console.Error.WriteLine($"[TwinCatAiService] CreateSolutionAsync requested: Folder='{fullFolder}', Solution='{pureSolutionName}', Project='{actualProjectName}', AddPlc={addPlcProject} ('{actualPlcName}')");
+
+        return await _staRunner.RunAsync(() =>
+        {
+            try
+            {
+                Directory.CreateDirectory(fullFolder);
+                string slnPath = Path.Combine(fullFolder, pureSolutionName + ".sln");
+
+                DTE? dte = _activeDte;
+                if (dte == null)
+                {
+                    Console.Error.WriteLine("[TwinCatAiService] Creating new DTE instance for solution creation...");
+                    dte = CreateNewDte();
+                    if (dte == null)
+                    {
+                        return new TwinCatActionResult(false, "Could not launch Visual Studio / TcXaeShell instance. Verify VS 2022 / 2019 installation.");
+                    }
+                    _activeDte = dte;
+                    _ownsDteInstance = true;
+                }
+
+                try
+                {
+                    dte.MainWindow.Visible = true;
+                }
+                catch { }
+
+                // If a solution is currently open in DTE, close it
+                if (dte.Solution != null && dte.Solution.IsOpen)
+                {
+                    try
+                    {
+                        Console.Error.WriteLine("[TwinCatAiService] Closing previously open solution...");
+                        dte.Solution.Close(true);
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.Error.WriteLine($"[TwinCatAiService] Warning closing previous solution: {ex.Message}");
+                    }
+                }
+
+                if (dte.Solution == null)
+                {
+                    return new TwinCatActionResult(false, "Visual Studio Solution object is null.");
+                }
+
+                Console.Error.WriteLine($"[TwinCatAiService] Creating solution container '{pureSolutionName}' at '{fullFolder}'...");
+                dte.Solution.Create(fullFolder, pureSolutionName);
+                dte.Solution.SaveAs(slnPath);
+
+                Console.Error.WriteLine($"[TwinCatAiService] Adding TwinCAT project '{actualProjectName}' from template '{templatePath}'...");
+                dynamic sol = dte.Solution;
+                Project project = sol.AddFromTemplate(templatePath, fullFolder, actualProjectName, false);
+
+                string tsprojPath = project?.FullName ?? Path.Combine(fullFolder, actualProjectName, actualProjectName + ".tsproj");
+
+                string? createdPlcPath = null;
+                if (addPlcProject && project?.Object != null)
+                {
+                    dynamic sysMan = project.Object;
+                    Console.Error.WriteLine($"[TwinCatAiService] Adding PLC project '{actualPlcName}' using template '{actualPlcTemplate}'...");
+                    dynamic? plcNode = sysMan.LookupTreeItem("TIPC");
+                    if (plcNode != null)
+                    {
+                        dynamic plcItem = plcNode.CreateChild(actualPlcName, 0, "", actualPlcTemplate);
+                        try
+                        {
+                            createdPlcPath = plcItem?.PathName;
+                        }
+                        catch { }
+                    }
+                }
+
+                // Save all projects and solution
+                try
+                {
+                    dte.ExecuteCommand("File.SaveAll");
+                }
+                catch
+                {
+                    try { dte.Solution.SaveAs(slnPath); } catch { }
+                }
+
+                // Clean up any temporary .bak or .~u files generated by TwinCAT during creation
+                try
+                {
+                    foreach (var bak in Directory.GetFiles(fullFolder, "*.tsproj.bak", SearchOption.AllDirectories))
+                    {
+                        try { File.Delete(bak); } catch { }
+                    }
+                    foreach (var u in Directory.GetFiles(fullFolder, "*.~u", SearchOption.AllDirectories))
+                    {
+                        try { File.Delete(u); } catch { }
+                    }
+                }
+                catch { }
+
+                _activeDte = dte;
+                _activeSolutionPath = slnPath;
+
+                var detailsObj = new
+                {
+                    solutionPath = slnPath,
+                    projectPath = tsprojPath,
+                    plcProjectPath = createdPlcPath,
+                    plcProjectName = addPlcProject ? actualPlcName : null
+                };
+
+                return new TwinCatActionResult(
+                    true,
+                    $"TwinCAT solution '{pureSolutionName}' and project '{actualProjectName}' created successfully.",
+                    JsonSerializer.Serialize(detailsObj, new JsonSerializerOptions { WriteIndented = true }));
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to create solution {SolutionName} in {Folder}", pureSolutionName, fullFolder);
+                return new TwinCatActionResult(false, $"CreateSolution failed: {ex.Message}");
+            }
+        });
+    }
+
+    public async Task<TwinCatActionResult> AddProjectAsync(
+        string solutionPath,
+        string projectName,
+        string? destinationFolder = null,
+        string? templatePath = null,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(projectName))
+            return new TwinCatActionResult(false, "projectName cannot be empty.");
+
+        var openRes = await OpenSolutionAsync(solutionPath, ct);
+        if (!openRes.Success) return openRes;
+
+        string? actualTemplate = !string.IsNullOrWhiteSpace(templatePath) ? templatePath : FindTwinCatProjectTemplate();
+        if (string.IsNullOrEmpty(actualTemplate) || !File.Exists(actualTemplate))
+        {
+            return new TwinCatActionResult(false, "TwinCAT Project.tsproj template not found.");
+        }
+
+        string solDir = Path.GetDirectoryName(Path.GetFullPath(solutionPath))!;
+        string dest = string.IsNullOrWhiteSpace(destinationFolder) ? solDir : Path.GetFullPath(destinationFolder);
+
+        return await _staRunner.RunAsync(() =>
+        {
+            try
+            {
+                if (_activeDte?.Solution == null)
+                    return new TwinCatActionResult(false, "No active solution in Visual Studio.");
+
+                Console.Error.WriteLine($"[TwinCatAiService] Adding TwinCAT project '{projectName}' to solution...");
+                dynamic sol = _activeDte.Solution;
+                Project proj = sol.AddFromTemplate(actualTemplate, dest, projectName, false);
+
+                try
+                {
+                    _activeDte.ExecuteCommand("File.SaveAll");
+                }
+                catch
+                {
+                    try { _activeDte.Solution.SaveAs(_activeSolutionPath); } catch { }
+                }
+
+                try
+                {
+                    string targetDir = destinationFolder ?? Path.GetDirectoryName(solutionPath) ?? "";
+                    foreach (var bak in Directory.GetFiles(targetDir, "*.tsproj.bak", SearchOption.AllDirectories))
+                    {
+                        try { File.Delete(bak); } catch { }
+                    }
+                }
+                catch { }
+
+                return new TwinCatActionResult(
+                    true,
+                    $"TwinCAT project '{projectName}' successfully added to solution.",
+                    proj?.FullName);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to add project {ProjectName} to {SolutionPath}", projectName, solutionPath);
+                return new TwinCatActionResult(false, $"AddProject failed: {ex.Message}");
+            }
+        });
+    }
+
+    public async Task<TwinCatActionResult> AddPlcProjectAsync(
+        string solutionPath,
+        string plcProjectName,
+        string templateOrPlcProjPath = "Standard PLC Template",
+        int copyMode = 0,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(plcProjectName))
+            return new TwinCatActionResult(false, "plcProjectName cannot be empty.");
+
+        var openRes = await OpenSolutionAsync(solutionPath, ct);
+        if (!openRes.Success) return openRes;
+
+        return await _staRunner.RunAsync(() =>
+        {
+            try
+            {
+                var sysMan = GetSysManager();
+                if (sysMan == null) return new TwinCatActionResult(false, "Could not find a TwinCAT project in solution.");
+
+                dynamic plcNode = sysMan.LookupTreeItem("TIPC");
+                if (plcNode == null) return new TwinCatActionResult(false, "Could not find TIPC (PLC) node in TwinCAT tree.");
+
+                string vInfo = string.IsNullOrWhiteSpace(templateOrPlcProjPath)
+                    ? "Standard PLC Template"
+                    : templateOrPlcProjPath.Trim();
+
+                if (vInfo.EndsWith(".plcproj", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!File.Exists(vInfo))
+                    {
+                        return new TwinCatActionResult(false, $"Specified PLC project file not found: {vInfo}");
+                    }
+                    vInfo = Path.GetFullPath(vInfo);
+                }
+
+                Console.Error.WriteLine($"[TwinCatAiService] Adding PLC project '{plcProjectName}' under TIPC (info='{vInfo}', copyMode={copyMode})...");
+                dynamic plcItem = plcNode.CreateChild(plcProjectName, copyMode, "", vInfo);
+
+                try
+                {
+                    _activeDte?.ExecuteCommand("File.SaveAll");
+                }
+                catch
+                {
+                    try { _activeDte?.Solution?.SaveAs(_activeSolutionPath); } catch { }
+                }
+
+                string details = $"PLC Project '{plcProjectName}' created under TIPC.";
+                try
+                {
+                    if (plcItem != null) details += $" Item PathName: {plcItem.PathName}";
+                }
+                catch { }
+
+                return new TwinCatActionResult(true, $"PLC project '{plcProjectName}' successfully added to TwinCAT solution.", details);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to add PLC project {PlcName} to {SolutionPath}", plcProjectName, solutionPath);
+                return new TwinCatActionResult(false, $"AddPlcProject failed: {ex.Message}");
+            }
+        });
+    }
+
+    public async Task<TwinCatActionResult> DeletePlcProjectAsync(
+        string solutionPath,
+        string plcProjectName,
+        bool deleteFromDisk = false,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(plcProjectName))
+            return new TwinCatActionResult(false, "plcProjectName cannot be empty.");
+
+        var openRes = await OpenSolutionAsync(solutionPath, ct);
+        if (!openRes.Success) return openRes;
+
+        return await _staRunner.RunAsync(() =>
+        {
+            try
+            {
+                var sysMan = GetSysManager();
+                if (sysMan == null) return new TwinCatActionResult(false, "Could not find a TwinCAT project in solution.");
+
+                dynamic plcNode = sysMan.LookupTreeItem("TIPC");
+                if (plcNode == null) return new TwinCatActionResult(false, "Could not find TIPC (PLC) node in TwinCAT tree.");
+
+                string plcTreePath = $"TIPC^{plcProjectName}";
+                dynamic? plcItem = null;
+                try
+                {
+                    plcItem = sysMan.LookupTreeItem(plcTreePath);
+                }
+                catch
+                {
+                    // Not found
+                }
+
+                if (plcItem == null)
+                {
+                    return new TwinCatActionResult(false, $"PLC project '{plcProjectName}' not found under TIPC in TwinCAT tree.");
+                }
+
+                string? dirToDelete = null;
+                if (deleteFromDisk)
+                {
+                    try
+                    {
+                        string solDir = Path.GetDirectoryName(Path.GetFullPath(solutionPath))!;
+                        string candidateDir = Path.Combine(solDir, plcProjectName);
+                        if (Directory.Exists(candidateDir))
+                        {
+                            dirToDelete = candidateDir;
+                        }
+                        else
+                        {
+                            var found = Directory.GetDirectories(solDir, plcProjectName, SearchOption.AllDirectories).FirstOrDefault();
+                            if (found != null) dirToDelete = found;
+                        }
+                    }
+                    catch { }
+                }
+
+                Console.Error.WriteLine($"[TwinCatAiService] Deleting PLC child '{plcProjectName}' from TIPC...");
+                plcNode.DeleteChild(plcProjectName);
+
+                try
+                {
+                    _activeDte?.ExecuteCommand("File.SaveAll");
+                }
+                catch
+                {
+                    try { _activeDte?.Solution?.SaveAs(_activeSolutionPath); } catch { }
+                }
+
+                string details = $"PLC project '{plcProjectName}' removed from TwinCAT tree.";
+                if (deleteFromDisk && !string.IsNullOrEmpty(dirToDelete) && Directory.Exists(dirToDelete))
+                {
+                    try
+                    {
+                        Directory.Delete(dirToDelete, true);
+                        details += $" Physical files deleted from: {dirToDelete}";
+                    }
+                    catch (Exception ex)
+                    {
+                        details += $" Warning: Could not delete physical directory: {ex.Message}";
+                    }
+                }
+
+                return new TwinCatActionResult(true, $"PLC project '{plcProjectName}' deleted successfully.", details);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to delete PLC project {PlcName} from {SolutionPath}", plcProjectName, solutionPath);
+                return new TwinCatActionResult(false, $"DeletePlcProject failed: {ex.Message}");
+            }
+        });
+    }
+
+    public async Task<TwinCatActionResult> DeleteProjectAsync(
+        string solutionPath,
+        string projectName,
+        bool deleteFromDisk = false,
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(projectName))
+            return new TwinCatActionResult(false, "projectName cannot be empty.");
+
+        var openRes = await OpenSolutionAsync(solutionPath, ct);
+        if (!openRes.Success) return openRes;
+
+        return await _staRunner.RunAsync(() =>
+        {
+            try
+            {
+                if (_activeDte?.Solution == null)
+                    return new TwinCatActionResult(false, "No active solution in Visual Studio.");
+
+                Project? targetProject = null;
+                foreach (Project p in _activeDte.Solution.Projects)
+                {
+                    if (string.Equals(p.Name, projectName, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(Path.GetFileNameWithoutExtension(p.FullName), projectName, StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(p.FullName, projectName, StringComparison.OrdinalIgnoreCase))
+                    {
+                        targetProject = p;
+                        break;
+                    }
+                }
+
+                if (targetProject == null)
+                {
+                    return new TwinCatActionResult(false, $"Project '{projectName}' not found in active solution.");
+                }
+
+                string? projFile = null;
+                try { projFile = targetProject.FullName; } catch { }
+
+                Console.Error.WriteLine($"[TwinCatAiService] Removing project '{targetProject.Name}' from solution...");
+                _activeDte.Solution.Remove(targetProject);
+
+                try
+                {
+                    _activeDte.ExecuteCommand("File.SaveAll");
+                }
+                catch
+                {
+                    try { _activeDte.Solution.SaveAs(_activeSolutionPath); } catch { }
+                }
+
+                string details = $"Project '{projectName}' removed from solution.";
+                if (deleteFromDisk && !string.IsNullOrEmpty(projFile) && File.Exists(projFile))
+                {
+                    string projDir = Path.GetDirectoryName(projFile)!;
+                    try
+                    {
+                        Directory.Delete(projDir, true);
+                        details += $" Physical files deleted from: {projDir}";
+                    }
+                    catch (Exception ex)
+                    {
+                        details += $" Warning: Could not delete physical directory '{projDir}': {ex.Message}";
+                    }
+                }
+
+                return new TwinCatActionResult(true, $"Project '{projectName}' deleted successfully.", details);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to delete project {ProjectName} from {SolutionPath}", projectName, solutionPath);
+                return new TwinCatActionResult(false, $"DeleteProject failed: {ex.Message}");
+            }
+        });
     }
 
     public async Task<TwinCatActionResult> OpenSolutionAsync(string solutionPath, CancellationToken ct = default)
@@ -806,6 +1294,298 @@ public class TwinCatAiService : ITwinCatAiService
         });
     }
 
+    public async Task<TwinCatActionResult> PlcOnlineChangeAsync(string solutionPath, string? plcProjectName = null, CancellationToken ct = default)
+    {
+        var openRes = await OpenSolutionAsync(solutionPath, ct);
+        if (!openRes.Success) return openRes;
+
+        return await _staRunner.RunAsync(() =>
+        {
+            try
+            {
+                if (_activeDte == null) return new TwinCatActionResult(false, "No active DTE instance.");
+
+                Console.Error.WriteLine("[TwinCatAiService] Executing TwinCAT.PLC.OnlineChange command in Visual Studio...");
+                try
+                {
+                    _activeDte.ExecuteCommand("TwinCAT.PLC.OnlineChange");
+                    return new TwinCatActionResult(true, "TwinCAT PLC OnlineChange command triggered successfully.");
+                }
+                catch (Exception exCmd)
+                {
+                    Console.Error.WriteLine($"[TwinCatAiService] OnlineChange direct command failed, trying Login: {exCmd.Message}");
+                    _activeDte.ExecuteCommand("TwinCAT.PLC.Login");
+                    return new TwinCatActionResult(true, "TwinCAT PLC Login command triggered successfully.");
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to perform PLC OnlineChange on {SolutionPath}", solutionPath);
+                return new TwinCatActionResult(false, $"PlcOnlineChange failed: {ex.Message}");
+            }
+        });
+    }
+
+    private static string? FindStaticRoutesFile()
+    {
+        string? tc3Dir = Environment.GetEnvironmentVariable("TWINCAT3DIR");
+        if (!string.IsNullOrEmpty(tc3Dir))
+        {
+            string p = Path.Combine(tc3Dir, "Target", "StaticRoutes.xml");
+            if (File.Exists(p)) return p;
+        }
+
+        string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        string pPf = Path.Combine(pf86, "Beckhoff", "TwinCAT", "3.1", "Target", "StaticRoutes.xml");
+        if (File.Exists(pPf)) return pPf;
+
+        string pC = @"C:\TwinCAT\3.1\Target\StaticRoutes.xml";
+        if (File.Exists(pC)) return pC;
+
+        return null;
+    }
+
+    public Task<List<AmsRouteInfo>> ListRoutesAsync(CancellationToken ct = default)
+    {
+        var list = new List<AmsRouteInfo>();
+        string? file = FindStaticRoutesFile();
+        if (file == null || !File.Exists(file)) return Task.FromResult(list);
+
+        try
+        {
+            var doc = XDocument.Load(file);
+            var routes = doc.Descendants("Route");
+            foreach (var r in routes)
+            {
+                string name = r.Element("Name")?.Value ?? "";
+                string addr = r.Element("Address")?.Value ?? "";
+                string netId = r.Element("NetId")?.Value ?? "";
+                string type = r.Element("Type")?.Value ?? "TCP_IP";
+                string flags = r.Element("Flags")?.Value ?? "0";
+
+                list.Add(new AmsRouteInfo(name, addr, netId, type, flags));
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error reading StaticRoutes.xml from {File}", file);
+        }
+
+        return Task.FromResult(list);
+    }
+
+    public Task<TwinCatActionResult> AddRouteAsync(string name, string address, string netId, string routeType = "TCP_IP", CancellationToken ct = default)
+    {
+        string? file = FindStaticRoutesFile();
+        if (file == null)
+        {
+            string pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+            file = Path.Combine(pf86, "Beckhoff", "TwinCAT", "3.1", "Target", "StaticRoutes.xml");
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        }
+
+        try
+        {
+            XDocument doc;
+            if (File.Exists(file))
+            {
+                doc = XDocument.Load(file);
+            }
+            else
+            {
+                doc = new XDocument(new XElement("TcConfig", new XElement("RemoteConnections")));
+            }
+
+            var remoteConnections = doc.Descendants("RemoteConnections").FirstOrDefault();
+            if (remoteConnections == null)
+            {
+                remoteConnections = new XElement("RemoteConnections");
+                doc.Root?.Add(remoteConnections);
+            }
+
+            var existing = remoteConnections.Elements("Route")
+                .Where(r => string.Equals(r.Element("Name")?.Value, name, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(r.Element("NetId")?.Value, netId, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            foreach (var e in existing) e.Remove();
+
+            var newRoute = new XElement("Route",
+                new XElement("Name", name),
+                new XElement("Address", address),
+                new XElement("NetId", netId),
+                new XElement("Type", routeType),
+                new XElement("Flags", "0")
+            );
+
+            remoteConnections.Add(newRoute);
+            doc.Save(file);
+
+            return Task.FromResult(new TwinCatActionResult(true, $"Route '{name}' ({netId} -> {address}) successfully added to StaticRoutes.xml."));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to add route {Name} ({NetId})", name, netId);
+            return Task.FromResult(new TwinCatActionResult(false, $"AddRoute failed: {ex.Message}"));
+        }
+    }
+
+    public Task<TwinCatActionResult> RemoveRouteAsync(string nameOrNetId, CancellationToken ct = default)
+    {
+        string? file = FindStaticRoutesFile();
+        if (file == null || !File.Exists(file))
+        {
+            return Task.FromResult(new TwinCatActionResult(false, "StaticRoutes.xml not found."));
+        }
+
+        try
+        {
+            var doc = XDocument.Load(file);
+            var toRemove = doc.Descendants("Route")
+                .Where(r => string.Equals(r.Element("Name")?.Value, nameOrNetId, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(r.Element("NetId")?.Value, nameOrNetId, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (toRemove.Count == 0)
+            {
+                return Task.FromResult(new TwinCatActionResult(false, $"No route found matching '{nameOrNetId}'."));
+            }
+
+            foreach (var r in toRemove) r.Remove();
+            doc.Save(file);
+
+            return Task.FromResult(new TwinCatActionResult(true, $"Route matching '{nameOrNetId}' removed successfully."));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to remove route {NameOrNetId}", nameOrNetId);
+            return Task.FromResult(new TwinCatActionResult(false, $"RemoveRoute failed: {ex.Message}"));
+        }
+    }
+
+    public async Task<TwinCatActionResult> AddTaskAsync(string solutionPath, string taskName, int cycleTimeMs = 10, int priority = 20, CancellationToken ct = default)
+    {
+        var openRes = await OpenSolutionAsync(solutionPath, ct);
+        if (!openRes.Success) return openRes;
+
+        return await _staRunner.RunAsync(() =>
+        {
+            try
+            {
+                var sysMan = GetSysManager();
+                if (sysMan == null) return new TwinCatActionResult(false, "Could not find a TwinCAT project.");
+
+                dynamic tasksNode = sysMan.LookupTreeItem("TISR^Real-Time Configuration^Tasks");
+                if (tasksNode == null) return new TwinCatActionResult(false, "Could not locate Tasks node under TISR.");
+
+                Console.Error.WriteLine($"[TwinCatAiService] Creating Real-Time Task '{taskName}'...");
+                dynamic taskItem = tasksNode.CreateChild(taskName, 1, "", "");
+
+                int cycleTime100ns = cycleTimeMs * 10000;
+                string taskXml = $@"<TreeItem>
+  <ItemType>1</ItemType>
+  <TaskDef>
+    <CycleTime>{cycleTime100ns}</CycleTime>
+    <Priority>{priority}</Priority>
+  </TaskDef>
+</TreeItem>";
+
+                try
+                {
+                    taskItem.ConsumeXml(taskXml);
+                }
+                catch (Exception exXml)
+                {
+                    Console.Error.WriteLine($"[TwinCatAiService] Warning consuming Task XML: {exXml.Message}");
+                }
+
+                try
+                {
+                    _activeDte?.ExecuteCommand("File.SaveAll");
+                }
+                catch
+                {
+                    try { _activeDte?.Solution?.SaveAs(_activeSolutionPath); } catch { }
+                }
+
+                return new TwinCatActionResult(true, $"Real-Time Task '{taskName}' created successfully (CycleTime: {cycleTimeMs}ms, Priority: {priority}).");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to add task {TaskName} in {SolutionPath}", taskName, solutionPath);
+                return new TwinCatActionResult(false, $"AddTask failed: {ex.Message}");
+            }
+        });
+    }
+
+    public async Task<TwinCatActionResult> ConfigureTaskAsync(string solutionPath, string taskName, int? cycleTimeMs = null, int? priority = null, CancellationToken ct = default)
+    {
+        var openRes = await OpenSolutionAsync(solutionPath, ct);
+        if (!openRes.Success) return openRes;
+
+        return await _staRunner.RunAsync(() =>
+        {
+            try
+            {
+                var sysMan = GetSysManager();
+                if (sysMan == null) return new TwinCatActionResult(false, "Could not find a TwinCAT project.");
+
+                string taskTreePath = $"TISR^Real-Time Configuration^Tasks^{taskName}";
+                dynamic? taskItem = null;
+                try
+                {
+                    taskItem = sysMan.LookupTreeItem(taskTreePath);
+                }
+                catch { }
+
+                if (taskItem == null) return new TwinCatActionResult(false, $"Task '{taskName}' not found under TISR.");
+
+                string currentXml = (string)taskItem.ProduceXml();
+                var doc = XDocument.Parse(currentXml);
+
+                var taskDef = doc.Descendants("TaskDef").FirstOrDefault();
+                if (taskDef == null)
+                {
+                    taskDef = new XElement("TaskDef");
+                    doc.Root?.Add(taskDef);
+                }
+
+                if (cycleTimeMs.HasValue)
+                {
+                    int cycleTime100ns = cycleTimeMs.Value * 10000;
+                    var ctElem = taskDef.Element("CycleTime");
+                    if (ctElem == null) taskDef.Add(new XElement("CycleTime", cycleTime100ns));
+                    else ctElem.Value = cycleTime100ns.ToString();
+                }
+
+                if (priority.HasValue)
+                {
+                    var priElem = taskDef.Element("Priority");
+                    if (priElem == null) taskDef.Add(new XElement("Priority", priority.Value));
+                    else priElem.Value = priority.Value.ToString();
+                }
+
+                taskItem.ConsumeXml(doc.ToString());
+
+                try
+                {
+                    _activeDte?.ExecuteCommand("File.SaveAll");
+                }
+                catch
+                {
+                    try { _activeDte?.Solution?.SaveAs(_activeSolutionPath); } catch { }
+                }
+
+                return new TwinCatActionResult(true, $"Real-Time Task '{taskName}' updated successfully.");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "Failed to configure task {TaskName} in {SolutionPath}", taskName, solutionPath);
+                return new TwinCatActionResult(false, $"ConfigureTask failed: {ex.Message}");
+            }
+        });
+    }
+
     private dynamic? GetSysManager()
     {
         if (_activeDte?.Solution == null) return null;
@@ -914,6 +1694,346 @@ public class TwinCatAiService : ITwinCatAiService
             }
         }
         return null;
+    }
+
+    public Task<SolutionArchiveResult> ArchiveSolutionAsync(string solutionPath, string? outputZipPath = null, CancellationToken ct = default)
+    {
+        try
+        {
+            string solDir = Directory.Exists(solutionPath) 
+                ? solutionPath 
+                : Path.GetDirectoryName(Path.GetFullPath(solutionPath)) ?? "";
+
+            if (!Directory.Exists(solDir))
+            {
+                return Task.FromResult(new SolutionArchiveResult(false, null, 0, 0, 0, 0, $"Solution directory does not exist: {solDir}"));
+            }
+
+            string solName = File.Exists(solutionPath)
+                ? Path.GetFileNameWithoutExtension(solutionPath)
+                : Path.GetFileName(solDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+
+            string timestamp = DateTime.Now.ToString("yyyyMMdd_HHmmss");
+            string targetZip = !string.IsNullOrWhiteSpace(outputZipPath)
+                ? Path.GetFullPath(outputZipPath)
+                : Path.Combine(solDir, $"{solName}_Archive_{timestamp}.zip");
+
+            string? zipDir = Path.GetDirectoryName(targetZip);
+            if (!string.IsNullOrEmpty(zipDir) && !Directory.Exists(zipDir))
+            {
+                Directory.CreateDirectory(zipDir);
+            }
+
+            if (File.Exists(targetZip))
+            {
+                File.Delete(targetZip);
+            }
+
+            string[] excludedFolderNames = [
+                ".vs", "bin", "obj", "_Boot", "_CompileInfo", "tcmcptmp", "artifacts"
+            ];
+            string[] excludedExtensions = [
+                ".suo", ".user", ".tmp", ".bak", ".log", ".ilk", ".pdb"
+            ];
+
+            int fileCount = 0;
+            long uncompressedSize = 0;
+
+            using (var zipStream = new FileStream(targetZip, FileMode.Create, FileAccess.Write))
+            using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create))
+            {
+                var allFiles = Directory.EnumerateFiles(solDir, "*.*", SearchOption.AllDirectories);
+
+                foreach (var file in allFiles)
+                {
+                    if (file.Equals(targetZip, StringComparison.OrdinalIgnoreCase)) continue;
+
+                    string relPath = Path.GetRelativePath(solDir, file);
+                    string[] parts = relPath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+                    bool isExcluded = parts.Any(p => excludedFolderNames.Contains(p, StringComparer.OrdinalIgnoreCase));
+                    if (isExcluded) continue;
+
+                    string ext = Path.GetExtension(file);
+                    if (excludedExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase)) continue;
+
+                    var fi = new FileInfo(file);
+                    fileCount++;
+                    uncompressedSize += fi.Length;
+
+                    archive.CreateEntryFromFile(file, relPath, CompressionLevel.Optimal);
+                }
+            }
+
+            long compressedSize = new FileInfo(targetZip).Length;
+            double ratio = uncompressedSize > 0 ? Math.Round((double)compressedSize / uncompressedSize, 3) : 1.0;
+
+            _logger.LogInformation("Archived solution {Name} to {Zip}: {Files} files, {Size} -> {Comp}",
+                solName, targetZip, fileCount, uncompressedSize, compressedSize);
+
+            return Task.FromResult(new SolutionArchiveResult(
+                Success: true,
+                ArchivePath: targetZip,
+                FileCount: fileCount,
+                UncompressedSizeBytes: uncompressedSize,
+                CompressedSizeBytes: compressedSize,
+                CompressionRatio: ratio
+            ));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to archive solution {Path}", solutionPath);
+            return Task.FromResult(new SolutionArchiveResult(false, null, 0, 0, 0, 0, ex.Message));
+        }
+    }
+
+    public Task<CleanArtifactsResult> CleanArtifactsAsync(string solutionPath, bool dryRun = false, CancellationToken ct = default)
+    {
+        try
+        {
+            string solDir = Directory.Exists(solutionPath) 
+                ? solutionPath 
+                : Path.GetDirectoryName(Path.GetFullPath(solutionPath)) ?? "";
+
+            if (!Directory.Exists(solDir))
+            {
+                return Task.FromResult(new CleanArtifactsResult(false, solutionPath, dryRun, 0, 0, 0, new(), $"Directory does not exist: {solDir}"));
+            }
+
+            var deletedItems = new List<string>();
+            int deletedFiles = 0;
+            int deletedDirs = 0;
+            long totalBytesFreed = 0;
+
+            string[] cleanupFolderNames = [
+                "_CompileInfo", "_Boot", ".vs", "tcmcptmp", "tcmcp_temp"
+            ];
+
+            string[] cleanupExtensions = [
+                ".tpy", ".wep", ".suo", ".userosln", ".ilk", ".tmp", ".bak"
+            ];
+
+            string[] protectedExtensions = [
+                ".sln", ".tsproj", ".plcproj", ".hmiproj", ".tcpou", ".tcgvl", ".tcdut", ".tcio", 
+                ".xti", ".content", ".view", ".ts", ".js", ".css", ".theme", ".json", ".xml", ".cs"
+            ];
+
+            foreach (var file in Directory.EnumerateFiles(solDir, "*.*", SearchOption.AllDirectories))
+            {
+                string ext = Path.GetExtension(file).ToLowerInvariant();
+                string fileName = Path.GetFileName(file).ToLowerInvariant();
+
+                bool shouldDelete = false;
+
+                if (protectedExtensions.Contains(ext))
+                {
+                    shouldDelete = false;
+                }
+                else if (cleanupExtensions.Contains(ext))
+                {
+                    shouldDelete = true;
+                }
+                else if (fileName.EndsWith(".user") || fileName.Contains(".user."))
+                {
+                    shouldDelete = true;
+                }
+
+                if (shouldDelete)
+                {
+                    try
+                    {
+                        var fi = new FileInfo(file);
+                        totalBytesFreed += fi.Length;
+                        deletedFiles++;
+                        deletedItems.Add(Path.GetRelativePath(solDir, file));
+
+                        if (!dryRun)
+                        {
+                            File.SetAttributes(file, FileAttributes.Normal);
+                            File.Delete(file);
+                        }
+                    }
+                    catch (Exception fEx)
+                    {
+                        _logger.LogWarning(fEx, "Could not delete file {File}", file);
+                    }
+                }
+            }
+
+            foreach (var dir in Directory.EnumerateDirectories(solDir, "*", SearchOption.AllDirectories))
+            {
+                string dirName = Path.GetFileName(dir);
+                if (cleanupFolderNames.Contains(dirName, StringComparer.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        if (Directory.Exists(dir))
+                        {
+                            foreach (var f in Directory.EnumerateFiles(dir, "*.*", SearchOption.AllDirectories))
+                            {
+                                try { totalBytesFreed += new FileInfo(f).Length; deletedFiles++; } catch { }
+                            }
+
+                            deletedDirs++;
+                            deletedItems.Add(Path.GetRelativePath(solDir, dir) + "\\");
+
+                            if (!dryRun)
+                            {
+                                Directory.Delete(dir, true);
+                            }
+                        }
+                    }
+                    catch (Exception dEx)
+                    {
+                        _logger.LogWarning(dEx, "Could not delete directory {Dir}", dir);
+                    }
+                }
+            }
+
+            double mbFreed = Math.Round((double)totalBytesFreed / (1024 * 1024), 2);
+            _logger.LogInformation("Cleaned artifacts in {Sol}: {Files} files, {Dirs} dirs, {Mb} MB (DryRun={Dry})",
+                solDir, deletedFiles, deletedDirs, mbFreed, dryRun);
+
+            return Task.FromResult(new CleanArtifactsResult(
+                Success: true,
+                SolutionPath: solDir,
+                DryRun: dryRun,
+                DeletedFilesCount: deletedFiles,
+                DeletedDirectoriesCount: deletedDirs,
+                FreedSpaceMb: mbFreed,
+                DeletedItems: deletedItems
+            ));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to clean artifacts in {Path}", solutionPath);
+            return Task.FromResult(new CleanArtifactsResult(false, solutionPath, dryRun, 0, 0, 0, new(), ex.Message));
+        }
+    }
+
+    public Task<GitignoreResult> GenerateGitignoreAsync(string solutionFolder, bool overwrite = false, CancellationToken ct = default)
+    {
+        try
+        {
+            string solDir = Directory.Exists(solutionFolder) 
+                ? solutionFolder 
+                : Path.GetDirectoryName(Path.GetFullPath(solutionFolder)) ?? "";
+
+            if (!Directory.Exists(solDir))
+            {
+                return Task.FromResult(new GitignoreResult(false, solutionFolder, false, 0, $"Directory does not exist: {solDir}"));
+            }
+
+            string gitignorePath = Path.Combine(solDir, ".gitignore");
+            string standardTemplate = 
+@"# ====================================================================
+# Standard Git Ignore for Beckhoff TwinCAT 3 Solutions
+# (TwinCAT XAE, TwinCAT PLC, TwinCAT HMI, and TwinCAT Scope)
+# ====================================================================
+
+# Visual Studio & TwinCAT User Preference Files
+*.suo
+*.user
+*.user.*
+*.userosln
+*.sln.docstates
+.vs/
+
+# TwinCAT Compiler & Intermediate Build Artifacts
+_CompileInfo/
+_Boot/
+_Libraries/
+*.tpy
+*.wep
+*.tcmcptmp/
+*.tcmcp_temp/
+
+# Build Output & Binary Caches
+bin/
+obj/
+[Bb]in/
+[Oo]bj/
+*.ilk
+*.pdb
+*.tmp
+*.bak
+
+# TwinCAT Scope & Measurement Temporary Files
+*.svd
+*.svdata
+*.svproj.user
+
+# TwinCAT HMI & Web Dependencies
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# Operating System Files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store
+
+# Whitelist Critical TwinCAT Source & Config Files
+!*.tsproj
+!*.plcproj
+!*.hmiproj
+!*.content
+!*.view
+!*.TcPOU
+!*.TcGVL
+!*.TcDUT
+!*.TcIO
+!*.xti
+";
+
+            bool fileExists = File.Exists(gitignorePath);
+            if (!fileExists || overwrite)
+            {
+                File.WriteAllText(gitignorePath, standardTemplate);
+                int ruleCount = standardTemplate.Split('\n', StringSplitOptions.RemoveEmptyEntries)
+                    .Count(l => !l.TrimStart().StartsWith("#"));
+
+                _logger.LogInformation("Generated standard TwinCAT .gitignore at {Path}", gitignorePath);
+                return Task.FromResult(new GitignoreResult(true, gitignorePath, true, ruleCount));
+            }
+            else
+            {
+                string existingContent = File.ReadAllText(gitignorePath);
+                var existingLines = new HashSet<string>(
+                    existingContent.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None)
+                        .Select(l => l.Trim()), 
+                    StringComparer.OrdinalIgnoreCase
+                );
+
+                var missingRules = standardTemplate
+                    .Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None)
+                    .Where(line => {
+                        string trimmed = line.Trim();
+                        return !string.IsNullOrEmpty(trimmed) && 
+                               !trimmed.StartsWith("#") && 
+                               !existingLines.Contains(trimmed);
+                    })
+                    .ToList();
+
+                if (missingRules.Count > 0)
+                {
+                    string appended = "\r\n# --- Beckhoff TwinCAT 3 Added Rules ---\r\n" + string.Join("\r\n", missingRules) + "\r\n";
+                    File.AppendAllText(gitignorePath, appended);
+                    _logger.LogInformation("Appended {Count} TwinCAT rules to existing {Path}", missingRules.Count, gitignorePath);
+                    return Task.FromResult(new GitignoreResult(true, gitignorePath, true, missingRules.Count));
+                }
+
+                return Task.FromResult(new GitignoreResult(true, gitignorePath, false, 0));
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to generate .gitignore in {Folder}", solutionFolder);
+            return Task.FromResult(new GitignoreResult(false, solutionFolder, false, 0, ex.Message));
+        }
     }
 
     [DllImport("ole32.dll")]

@@ -18,6 +18,71 @@ public class TwinCatAiTools
     }
 
     [McpServerTool]
+    [Description("Create a brand-new TwinCAT 3 Solution (.sln), XAE Project (.tsproj), and optionally a standard PLC Project (.plcproj) from scratch using Beckhoff automation templates.")]
+    public async Task<string> TwinCatCreateSolution(
+        [Description("Directory folder where the new solution folder will be created")] string solutionFolder,
+        [Description("Name of the solution (e.g. 'PackagingMachine')")] string solutionName,
+        [Description("Name of the TwinCAT XAE project (default: same as solution name)")] string? projectName = null,
+        [Description("Whether to automatically generate and attach a standard PLC project (default true)")] bool addPlcProject = true,
+        [Description("Name of the PLC project (default 'PLC1')")] string? plcProjectName = null,
+        [Description("PLC template name or existing .plcproj path (default 'Standard PLC Template')")] string plcTemplate = "Standard PLC Template",
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.CreateSolutionAsync(solutionFolder, solutionName, projectName, addPlcProject, plcProjectName, plcTemplate, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Add a new TwinCAT XAE project (.tsproj) to an existing open solution using Beckhoff project template.")]
+    public async Task<string> TwinCatAddProject(
+        [Description("Full path to the TwinCAT solution file (.sln)")] string solutionPath,
+        [Description("Name of the new TwinCAT project to create and add")] string projectName,
+        [Description("Optional destination folder (defaults to subfolder in solution directory)")] string? destinationFolder = null,
+        [Description("Optional custom path to TwinCAT Project.tsproj template (defaults to auto-detected installation template)")] string? templatePath = null,
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.AddProjectAsync(solutionPath, projectName, destinationFolder, templatePath, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Add a new PLC project to an existing TwinCAT solution under TIPC (from standard template, empty template, or existing .plcproj file).")]
+    public async Task<string> TwinCatAddPlcProject(
+        [Description("Full path to the TwinCAT solution file (.sln)")] string solutionPath,
+        [Description("Name of the PLC project (e.g. 'PLC1' or 'SafetyPlc')")] string plcProjectName,
+        [Description("Template name ('Standard PLC Template', 'Empty PLC Template') or full path to an existing .plcproj file (default 'Standard PLC Template')")] string templateOrPlcProjPath = "Standard PLC Template",
+        [Description("Copy mode when importing existing .plcproj: 0 = Copy to solution, 1 = Move to solution, 2 = Reference original (default 0)")] int copyMode = 0,
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.AddPlcProjectAsync(solutionPath, plcProjectName, templateOrPlcProjPath, copyMode, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Remove and delete a PLC project from a TwinCAT solution tree (under TIPC), with optional cleanup of physical files on disk.")]
+    public async Task<string> TwinCatDeletePlcProject(
+        [Description("Full path to the TwinCAT solution file (.sln)")] string solutionPath,
+        [Description("Name of the PLC project to remove (e.g. 'PLC1')")] string plcProjectName,
+        [Description("Whether to also permanently delete the PLC project folder and files from disk (default false)")] bool deleteFromDisk = false,
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.DeletePlcProjectAsync(solutionPath, plcProjectName, deleteFromDisk, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Remove and delete a TwinCAT project (.tsproj) from the Visual Studio solution, with optional cleanup of physical files on disk.")]
+    public async Task<string> TwinCatDeleteProject(
+        [Description("Full path to the TwinCAT solution file (.sln)")] string solutionPath,
+        [Description("Name of the project to remove from solution")] string projectName,
+        [Description("Whether to also permanently delete the project folder and files from disk (default false)")] bool deleteFromDisk = false,
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.DeleteProjectAsync(solutionPath, projectName, deleteFromDisk, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
     [Description("Open a TwinCAT 3 solution (.sln) in Visual Studio / TcXaeShell or attach to an existing running instance.")]
     public async Task<string> TwinCatOpenSolution(
         [Description("Full path to the TwinCAT solution file (.sln)")] string solutionPath,
@@ -65,6 +130,107 @@ public class TwinCatAiTools
     public async Task<string> TwinCatCloseSolution(CancellationToken ct = default)
     {
         var result = await _aiService.CloseSolutionAsync(ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Create a clean ZIP archive of a TwinCAT solution, excluding build artifacts, caches, and temporary files (.vs, bin, obj, _Boot).")]
+    public async Task<string> TwinCatArchiveSolution(
+        [Description("Full path to the TwinCAT solution file (.sln) or solution folder")] string solutionPath,
+        [Description("Optional target zip file path (defaults to SolutionName_Archive_Timestamp.zip in solution directory)")] string? outputZipPath = null,
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.ArchiveSolutionAsync(solutionPath, outputZipPath, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Clean build artifacts, intermediate compiler files, and user caches (_CompileInfo, _Boot, .vs, *.tpy, *.wep, *.suo, *.user) from a TwinCAT solution.")]
+    public async Task<string> TwinCatCleanArtifacts(
+        [Description("Full path to the TwinCAT solution file (.sln) or solution folder")] string solutionPath,
+        [Description("If true, only previews the files and bytes that would be deleted without actually deleting (default false)")] bool dryRun = false,
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.CleanArtifactsAsync(solutionPath, dryRun, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Generate or update an official, battle-tested .gitignore file optimized for Beckhoff TwinCAT 3 (XAE, PLC, HMI, and Scope).")]
+    public async Task<string> TwinCatGenerateGitignore(
+        [Description("Directory folder of the TwinCAT solution or project")] string solutionFolder,
+        [Description("Whether to overwrite an existing .gitignore file entirely (default false appends missing rules)")] bool overwrite = false,
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.GenerateGitignoreAsync(solutionFolder, overwrite, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Trigger a PLC Online Change in Visual Studio to inject modified PLC code into the running runtime without stopping execution.")]
+    public async Task<string> PlcOnlineChange(
+        [Description("Full path to the TwinCAT solution file (.sln)")] string solutionPath,
+        [Description("Optional specific PLC project name")] string? plcProjectName = null,
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.PlcOnlineChangeAsync(solutionPath, plcProjectName, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("List all configured static AMS routes from StaticRoutes.xml (Name, Address, NetId, Type, Flags).")]
+    public async Task<string> TwinCatListRoutes(CancellationToken ct = default)
+    {
+        var result = await _aiService.ListRoutesAsync(ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Add or update a persistent static AMS route to connect to a remote TwinCAT IPC/PLC.")]
+    public async Task<string> TwinCatAddRoute(
+        [Description("Descriptive name of the remote route (e.g. 'CX-PackagingLine')")] string name,
+        [Description("IP address or hostname of the remote controller (e.g. '192.168.1.50')")] string address,
+        [Description("AMS NetId of the remote controller (e.g. '192.168.1.50.1.1')")] string netId,
+        [Description("Connection type (default 'TCP_IP')")] string routeType = "TCP_IP",
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.AddRouteAsync(name, address, netId, routeType, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Remove a persistent static AMS route from StaticRoutes.xml by name or NetId.")]
+    public async Task<string> TwinCatRemoveRoute(
+        [Description("Name or AMS NetId of the route to remove")] string nameOrNetId,
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.RemoveRouteAsync(nameOrNetId, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Create a new Real-Time Task under TISR^Real-Time Configuration^Tasks with specified cycle time and priority.")]
+    public async Task<string> TwinCatAddTask(
+        [Description("Full path to the TwinCAT solution file (.sln)")] string solutionPath,
+        [Description("Name of the task to create (e.g. 'PlcTask_Fast' or 'Task_Motion')")] string taskName,
+        [Description("Cycle time in milliseconds (default 10)")] int cycleTimeMs = 10,
+        [Description("Task priority (lower number = higher priority, default 20)")] int priority = 20,
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.AddTaskAsync(solutionPath, taskName, cycleTimeMs, priority, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Configure the cycle time (in ms) and priority of an existing Real-Time Task in the TwinCAT solution.")]
+    public async Task<string> TwinCatConfigureTask(
+        [Description("Full path to the TwinCAT solution file (.sln)")] string solutionPath,
+        [Description("Name of the task to configure")] string taskName,
+        [Description("Optional new cycle time in milliseconds")] int? cycleTimeMs = null,
+        [Description("Optional new priority")] int? priority = null,
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.ConfigureTaskAsync(solutionPath, taskName, cycleTimeMs, priority, ct);
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 

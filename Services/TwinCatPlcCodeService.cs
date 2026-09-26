@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
@@ -785,5 +787,214 @@ $"""
             }
         }
         catch { }
+    }
+
+    public Task<PlcLintResult> LintProjectAsync(string plcProjPath, CancellationToken ct = default)
+    {
+        var violations = new List<PlcLintViolation>();
+        int scannedCount = 0;
+
+        try
+        {
+            string projFile = ResolvePlcProj(plcProjPath);
+            string projDir = Path.GetDirectoryName(projFile)!;
+
+            var plcFiles = Directory.EnumerateFiles(projDir, "*.*", SearchOption.AllDirectories)
+                .Where(f => {
+                    string ext = Path.GetExtension(f).ToLowerInvariant();
+                    return ext is ".tcpou" or ".tcgvl" or ".tcdut" or ".tcio";
+                })
+                .ToList();
+
+            scannedCount = plcFiles.Count;
+
+            foreach (var file in plcFiles)
+            {
+                string relPath = Path.GetRelativePath(projDir, file);
+                string fileName = Path.GetFileNameWithoutExtension(file);
+                string ext = Path.GetExtension(file).ToLowerInvariant();
+
+                try
+                {
+                    var doc = XDocument.Load(file);
+                    var declElem = doc.Descendants("Declaration").FirstOrDefault();
+                    var implElem = doc.Descendants("Implementation").FirstOrDefault();
+
+                    string declText = declElem?.Value ?? "";
+                    string implText = implElem?.Value ?? "";
+
+                    string[] declLines = declText.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+
+                    // 1. Rule: IEC_NO_FB_IN_GVL (Error)
+                    if (ext == ".tcgvl")
+                    {
+                        for (int i = 0; i < declLines.Length; i++)
+                        {
+                            string line = declLines[i].Trim();
+                            if (line.StartsWith("//") || line.StartsWith("(*")) continue;
+
+                            if (Regex.IsMatch(line, @"\b\w+\s*:\s*FB_\w+", RegexOptions.IgnoreCase))
+                            {
+                                violations.Add(new PlcLintViolation(
+                                    RuleId: "IEC_NO_FB_IN_GVL",
+                                    Severity: "Error",
+                                    FilePath: relPath,
+                                    ItemName: fileName,
+                                    LineNumber: i + 1,
+                                    Message: $"Function Block instance declared in GVL: '{line}'. Function blocks maintain internal execution state and must not be declared in global variable lists.",
+                                    Suggestion: "Instantiate the Function Block inside a PROGRAM (e.g. MAIN) or compose it inside a parent Function Block."
+                                ));
+                            }
+                        }
+
+                        // 2. Rule: IEC_QUALIFIED_ONLY_GVL (Warning)
+                        if (!declText.Contains("qualified_only", StringComparison.OrdinalIgnoreCase))
+                        {
+                            violations.Add(new PlcLintViolation(
+                                RuleId: "IEC_QUALIFIED_ONLY_GVL",
+                                Severity: "Warning",
+                                FilePath: relPath,
+                                ItemName: fileName,
+                                LineNumber: 1,
+                                Message: $"GVL '{fileName}' is missing {{attribute 'qualified_only'}}.",
+                                Suggestion: "Add {attribute 'qualified_only'} at the top of the GVL declaration to prevent global namespace collisions and require explicit scoping."
+                            ));
+                        }
+                    }
+
+                    // 3. Rule: SYNTAX_UNCLOSED_VAR_BLOCK (Error)
+                    int varOpenCount = 0;
+                    int varCloseCount = 0;
+                    for (int i = 0; i < declLines.Length; i++)
+                    {
+                        string line = declLines[i].Trim();
+                        if (line.StartsWith("//") || line.StartsWith("(*")) continue;
+
+                        if (Regex.IsMatch(line, @"^\s*VAR(_INPUT|_OUTPUT|_IN_OUT|_GLOBAL|_TEMP|_STAT)?\b", RegexOptions.IgnoreCase) &&
+                            !Regex.IsMatch(line, @"\bEND_VAR\b", RegexOptions.IgnoreCase))
+                        {
+                            varOpenCount++;
+                        }
+                        if (Regex.IsMatch(line, @"\bEND_VAR\b", RegexOptions.IgnoreCase))
+                        {
+                            varCloseCount++;
+                        }
+                    }
+
+                    if (varOpenCount != varCloseCount)
+                    {
+                        violations.Add(new PlcLintViolation(
+                            RuleId: "SYNTAX_UNCLOSED_VAR_BLOCK",
+                            Severity: "Error",
+                            FilePath: relPath,
+                            ItemName: fileName,
+                            LineNumber: 1,
+                            Message: $"Mismatched VAR blocks in '{fileName}': {varOpenCount} VAR opened vs {varCloseCount} END_VAR closed.",
+                            Suggestion: "Verify that all VAR declaration blocks have matching END_VAR delimiters."
+                        ));
+                    }
+
+                    // 4. Rule: STYLE_HUNGARIAN_NAMING (Warning)
+                    bool insideVarBlock = false;
+                    for (int i = 0; i < declLines.Length; i++)
+                    {
+                        string line = declLines[i].Trim();
+                        if (line.StartsWith("//") || line.StartsWith("(*")) continue;
+
+                        if (Regex.IsMatch(line, @"^\s*VAR(_INPUT|_OUTPUT|_IN_OUT|_GLOBAL|_TEMP|_STAT)?\b", RegexOptions.IgnoreCase))
+                        {
+                            insideVarBlock = true;
+                            continue;
+                        }
+                        if (Regex.IsMatch(line, @"\bEND_VAR\b", RegexOptions.IgnoreCase))
+                        {
+                            insideVarBlock = false;
+                            continue;
+                        }
+
+                        if (insideVarBlock)
+                        {
+                            var match = Regex.Match(line, @"^\s*([a-zA-Z_]\w*)\s*:\s*([a-zA-Z_]\w*)(\([^)]*\))?\s*(:=.*)?;\s*($|//|\(\*)");
+                            if (match.Success)
+                            {
+                                string vName = match.Groups[1].Value;
+                                string vType = match.Groups[2].Value.ToUpperInvariant();
+
+                                string? expectedPrefix = vType switch
+                                {
+                                    "BOOL" => "b",
+                                    "INT" or "DINT" or "SINT" or "USINT" or "UINT" or "UDINT" or "ULINT" or "LINT" or "BYTE" or "WORD" or "DWORD" or "LWORD" => "n",
+                                    "REAL" or "LREAL" => "f",
+                                    "STRING" or "WSTRING" => "s",
+                                    "TIME" or "LTIME" or "DATE" or "TOD" or "DT" => "t",
+                                    _ when vType.StartsWith("ST_") => "st",
+                                    _ when vType.StartsWith("E_") => "e",
+                                    _ when vType.StartsWith("FB_") => "fb",
+                                    _ when vType.StartsWith("I_") => "ip",
+                                    _ => null
+                                };
+
+                                if (expectedPrefix != null && !vName.StartsWith(expectedPrefix, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    violations.Add(new PlcLintViolation(
+                                        RuleId: "STYLE_HUNGARIAN_NAMING",
+                                        Severity: "Warning",
+                                        FilePath: relPath,
+                                        ItemName: fileName,
+                                        LineNumber: i + 1,
+                                        Message: $"Variable '{vName}' of type '{match.Groups[2].Value}' does not follow Hungarian notation prefix '{expectedPrefix}'.",
+                                        Suggestion: $"Rename variable '{vName}' to '{expectedPrefix}{char.ToUpperInvariant(vName[0])}{vName.Substring(1)}'."
+                                    ));
+                                }
+                            }
+                        }
+                    }
+
+                    // 5. Rule: EMPTY_IMPLEMENTATION (Warning)
+                    if (ext == ".tcpou")
+                    {
+                        bool isProgramOrFb = declText.Contains("PROGRAM ", StringComparison.OrdinalIgnoreCase) ||
+                                             declText.Contains("FUNCTION_BLOCK ", StringComparison.OrdinalIgnoreCase);
+
+                        if (isProgramOrFb && string.IsNullOrWhiteSpace(implText.Trim()))
+                        {
+                            violations.Add(new PlcLintViolation(
+                                RuleId: "EMPTY_IMPLEMENTATION",
+                                Severity: "Warning",
+                                FilePath: relPath,
+                                ItemName: fileName,
+                                LineNumber: 1,
+                                Message: $"POU '{fileName}' has empty ST implementation body.",
+                                Suggestion: "Implement logic or add placeholder logic to prevent unhandled scan execution."
+                            ));
+                        }
+                    }
+                }
+                catch (Exception fileEx)
+                {
+                    _logger.LogWarning(fileEx, "Could not lint file {File}", file);
+                }
+            }
+
+            int errorCount = violations.Count(v => v.Severity == "Error");
+            int warningCount = violations.Count(v => v.Severity == "Warning");
+
+            _logger.LogInformation("Linted PLC project {Proj}: {Scanned} files, {Errors} errors, {Warnings} warnings",
+                projFile, scannedCount, errorCount, warningCount);
+
+            return Task.FromResult(new PlcLintResult(
+                Success: true,
+                PlcProjectPath: projFile,
+                ScannedFileCount: scannedCount,
+                ErrorCount: errorCount,
+                WarningCount: warningCount,
+                Violations: violations
+            ));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to lint PLC project {Path}", plcProjPath);
+            return Task.FromResult(new PlcLintResult(false, plcProjPath, 0, 0, 0, violations, ex.Message));
+        }
     }
 }

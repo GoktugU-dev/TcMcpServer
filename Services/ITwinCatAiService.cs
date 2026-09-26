@@ -59,14 +59,73 @@ public record TreeItemInfo(
     string? Error = null
 );
 
+public record AmsRouteInfo(
+    string Name,
+    string Address,
+    string NetId,
+    string Type,
+    string Flags
+);
+
+public record SolutionArchiveResult(
+    bool Success,
+    string? ArchivePath,
+    int FileCount,
+    long UncompressedSizeBytes,
+    long CompressedSizeBytes,
+    double CompressionRatio,
+    string? ErrorMessage = null
+);
+
+public record CleanArtifactsResult(
+    bool Success,
+    string SolutionPath,
+    bool DryRun,
+    int DeletedFilesCount,
+    int DeletedDirectoriesCount,
+    double FreedSpaceMb,
+    List<string> DeletedItems,
+    string? ErrorMessage = null
+);
+
+public record GitignoreResult(
+    bool Success,
+    string FilePath,
+    bool CreatedOrUpdated,
+    int RulesCount,
+    string? ErrorMessage = null
+);
+
 public interface ITwinCatAiService : IDisposable
 {
     // Solution & Lifecycle
+    Task<TwinCatActionResult> CreateSolutionAsync(string solutionFolder, string solutionName, string? projectName = null, bool addPlcProject = true, string? plcProjectName = null, string plcTemplate = "Standard PLC Template", CancellationToken ct = default);
+    Task<TwinCatActionResult> AddProjectAsync(string solutionPath, string projectName, string? destinationFolder = null, string? templatePath = null, CancellationToken ct = default);
+    Task<TwinCatActionResult> AddPlcProjectAsync(string solutionPath, string plcProjectName, string templateOrPlcProjPath = "Standard PLC Template", int copyMode = 0, CancellationToken ct = default);
+    Task<TwinCatActionResult> DeletePlcProjectAsync(string solutionPath, string plcProjectName, bool deleteFromDisk = false, CancellationToken ct = default);
+    Task<TwinCatActionResult> DeleteProjectAsync(string solutionPath, string projectName, bool deleteFromDisk = false, CancellationToken ct = default);
     Task<TwinCatActionResult> OpenSolutionAsync(string solutionPath, CancellationToken ct = default);
     Task<TwinCatBuildResult> BuildSolutionAsync(string solutionPath, bool rebuild = false, CancellationToken ct = default);
     Task<TwinCatActionResult> ActivateConfigurationAsync(string solutionPath, bool restartInRun = true, CancellationToken ct = default);
     Task<TwinCatActionResult> CreateBootProjectAsync(string solutionPath, string? plcProjectName = null, CancellationToken ct = default);
     Task<TwinCatActionResult> CloseSolutionAsync(CancellationToken ct = default);
+
+    // Solution Archiving & Maintenance
+    Task<SolutionArchiveResult> ArchiveSolutionAsync(string solutionPath, string? outputZipPath = null, CancellationToken ct = default);
+    Task<CleanArtifactsResult> CleanArtifactsAsync(string solutionPath, bool dryRun = false, CancellationToken ct = default);
+    Task<GitignoreResult> GenerateGitignoreAsync(string solutionFolder, bool overwrite = false, CancellationToken ct = default);
+
+    // PLC Online Operations
+    Task<TwinCatActionResult> PlcOnlineChangeAsync(string solutionPath, string? plcProjectName = null, CancellationToken ct = default);
+
+    // AMS Routes
+    Task<List<AmsRouteInfo>> ListRoutesAsync(CancellationToken ct = default);
+    Task<TwinCatActionResult> AddRouteAsync(string name, string address, string netId, string routeType = "TCP_IP", CancellationToken ct = default);
+    Task<TwinCatActionResult> RemoveRouteAsync(string nameOrNetId, CancellationToken ct = default);
+
+    // Real-Time Tasks (TISR)
+    Task<TwinCatActionResult> AddTaskAsync(string solutionPath, string taskName, int cycleTimeMs = 10, int priority = 20, CancellationToken ct = default);
+    Task<TwinCatActionResult> ConfigureTaskAsync(string solutionPath, string taskName, int? cycleTimeMs = null, int? priority = null, CancellationToken ct = default);
 
     // Target NetId
     Task<TwinCatActionResult> GetTargetNetIdAsync(string solutionPath, CancellationToken ct = default);

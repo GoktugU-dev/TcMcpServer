@@ -232,4 +232,14 @@ public class TwinCatPlcCodeTools
         var result = await _codeService.DeletePropertyAsync(plcProjectPath, ownerName, propertyName, ct);
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
+
+    [McpServerTool]
+    [Description("Run a comprehensive static analysis and architecture lint check on a PLC project (detects FB in GVL, missing qualified_only, naming violations, empty POUs).")]
+    public async Task<string> PlcLintProject(
+        [Description("Full path to the .plcproj file or PLC project directory")] string plcProjectPath,
+        CancellationToken ct = default)
+    {
+        var result = await _codeService.LintProjectAsync(plcProjectPath, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
 }
