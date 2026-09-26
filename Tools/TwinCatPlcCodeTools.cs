@@ -168,7 +168,7 @@ public class TwinCatPlcCodeTools
     }
 
     [McpServerTool]
-    [Description("Add or update a Method on an existing POU with optional access modifier ('PUBLIC', 'PRIVATE', 'PROTECTED', 'INTERNAL').")]
+    [Description("Add or update a Method on an existing POU with optional access modifier ('PUBLIC', 'PRIVATE', 'PROTECTED', 'INTERNAL') and optional folder inside POU.")]
     public async Task<string> PlcSetMethod(
         [Description("Full path to the .plcproj file or project directory")] string plcProjectPath,
         [Description("Name of the POU (e.g. 'FB_Motor')")] string pouName,
@@ -176,14 +176,15 @@ public class TwinCatPlcCodeTools
         [Description("Method declaration in Structured Text (e.g. METHOD CalculateChecksum : BOOL VAR_INPUT ... END_VAR)")] string declaration,
         [Description("Method implementation in Structured Text")] string implementation,
         [Description("Optional access modifier: 'PUBLIC', 'PRIVATE', 'PROTECTED', or 'INTERNAL' (default PUBLIC)")] string? accessModifier = null,
+        [Description("Optional folder path inside the POU (e.g. 'Methods', 'Internal', 'Methods\\Sub'). Pass empty string to move to root.")] string? folder = null,
         CancellationToken ct = default)
     {
-        var result = await _codeService.SetMethodAsync(plcProjectPath, pouName, methodName, declaration, implementation, accessModifier, ct);
+        var result = await _codeService.SetMethodAsync(plcProjectPath, pouName, methodName, declaration, implementation, accessModifier, folder, ct);
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 
     [McpServerTool]
-    [Description("Add or update a Property on an existing POU or Interface with optional Getter, Setter, and access modifier.")]
+    [Description("Add or update a Property on an existing POU or Interface with optional Getter, Setter, access modifier, and folder inside POU.")]
     public async Task<string> PlcSetProperty(
         [Description("Full path to the .plcproj file or project directory")] string plcProjectPath,
         [Description("Name of the owner POU or Interface (e.g. 'FB_Motor', 'I_Motor')")] string ownerName,
@@ -192,9 +193,48 @@ public class TwinCatPlcCodeTools
         [Description("Implementation of the Getter (leave null for set-only or interface)")] string? getImplementation = null,
         [Description("Implementation of the Setter (leave null for read-only or interface)")] string? setImplementation = null,
         [Description("Optional access modifier: 'PUBLIC', 'PRIVATE', 'PROTECTED', or 'INTERNAL'")] string? accessModifier = null,
+        [Description("Optional folder path inside the POU or Interface (e.g. 'Properties', 'Config'). Pass empty string to move to root.")] string? folder = null,
         CancellationToken ct = default)
     {
-        var result = await _codeService.SetPropertyAsync(plcProjectPath, ownerName, propertyName, propertyType, getImplementation, setImplementation, accessModifier, ct);
+        var result = await _codeService.SetPropertyAsync(plcProjectPath, ownerName, propertyName, propertyType, getImplementation, setImplementation, accessModifier, folder, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Add a folder inside an existing POU or Interface (.TcPOU, .TcIO) to organize Methods, Properties, and Actions.")]
+    public async Task<string> PlcAddPouFolder(
+        [Description("Full path to the .plcproj file or project directory")] string plcProjectPath,
+        [Description("Name of the POU or Interface (e.g. 'FB_EventBase', 'I_Motor')")] string pouName,
+        [Description("Name of the folder to create inside the POU (e.g. 'Methods', 'Properties', or 'Internal\\Math')")] string folderName,
+        CancellationToken ct = default)
+    {
+        var result = await _codeService.AddPouFolderAsync(plcProjectPath, pouName, folderName, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Move an existing Method, Property, Action, or Transition into or out of a folder inside a POU.")]
+    public async Task<string> PlcSetItemFolder(
+        [Description("Full path to the .plcproj file or project directory")] string plcProjectPath,
+        [Description("Name of the POU (e.g. 'FB_EventBase')")] string pouName,
+        [Description("Name of the item to move (e.g. 'ClearAlarm', 'bAnyAlarmActive')")] string itemName,
+        [Description("Folder path to move into (e.g. 'Methods', 'Properties', 'Internal'). Leave null or empty to move to root.")] string? folder = null,
+        CancellationToken ct = default)
+    {
+        var result = await _codeService.SetPouItemFolderAsync(plcProjectPath, pouName, itemName, folder, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Delete a folder inside an existing POU or Interface (.TcPOU, .TcIO). If recursive is false, contents are moved to the root.")]
+    public async Task<string> PlcDeletePouFolder(
+        [Description("Full path to the .plcproj file or project directory")] string plcProjectPath,
+        [Description("Name of the POU or Interface (e.g. 'FB_EventBase', 'I_Motor')")] string pouName,
+        [Description("Name of the folder to delete (e.g. 'Methods', 'Properties')")] string folderName,
+        [Description("If true, all methods and properties inside the folder are also deleted; if false, items are moved to root (default false)")] bool recursive = false,
+        CancellationToken ct = default)
+    {
+        var result = await _codeService.DeletePouFolderAsync(plcProjectPath, pouName, folderName, recursive, ct);
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 

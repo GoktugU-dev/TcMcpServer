@@ -375,7 +375,84 @@ $"""
         }
     }
 
-    public async Task<PlcItemResult> SetMethodAsync(string plcProjPath, string pouName, string methodName, string declaration, string implementation, string? accessModifier = null, CancellationToken ct = default)
+    private static void EnsureOwnerFolder(XElement owner, string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath)) return;
+
+        string normalized = folderPath.Replace('/', '\\').Trim('\\');
+        if (string.IsNullOrEmpty(normalized)) return;
+
+        string[] segments = normalized.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        string currentPath = "";
+
+        foreach (var segment in segments)
+        {
+            string segName = segment.Trim();
+            if (string.IsNullOrEmpty(segName)) continue;
+
+            var existingFolder = owner.Elements("Folder").FirstOrDefault(f =>
+                string.Equals((string?)f.Attribute("Name"), segName, StringComparison.OrdinalIgnoreCase) &&
+                (string.IsNullOrEmpty(currentPath)
+                    ? (f.Attribute("FolderPath") == null || string.IsNullOrEmpty((string?)f.Attribute("FolderPath")))
+                    : string.Equals((string?)f.Attribute("FolderPath"), currentPath + "\\", StringComparison.OrdinalIgnoreCase)));
+
+            if (existingFolder == null)
+            {
+                string idStr = "{" + Guid.NewGuid().ToString("D") + "}";
+                var newFolder = new XElement("Folder",
+                    new XAttribute("Name", segName),
+                    new XAttribute("Id", idStr)
+                );
+                if (!string.IsNullOrEmpty(currentPath))
+                {
+                    newFolder.Add(new XAttribute("FolderPath", currentPath + "\\"));
+                }
+
+                var lastFolder = owner.Elements("Folder").LastOrDefault();
+                if (lastFolder != null)
+                {
+                    lastFolder.AddAfterSelf(newFolder);
+                }
+                else
+                {
+                    var impl = owner.Element("Implementation") ?? owner.Element("Declaration");
+                    if (impl != null)
+                    {
+                        impl.AddAfterSelf(newFolder);
+                    }
+                    else
+                    {
+                        owner.Add(newFolder);
+                    }
+                }
+            }
+
+            currentPath = string.IsNullOrEmpty(currentPath) ? segName : $"{currentPath}\\{segName}";
+        }
+    }
+
+    private static void ApplyItemFolder(XElement itemElem, XElement owner, string? folder)
+    {
+        if (folder == null) return;
+
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            itemElem.Attribute("FolderPath")?.Remove();
+            return;
+        }
+
+        string normalized = folder.Replace('/', '\\').Trim('\\');
+        if (string.IsNullOrEmpty(normalized))
+        {
+            itemElem.Attribute("FolderPath")?.Remove();
+            return;
+        }
+
+        EnsureOwnerFolder(owner, normalized);
+        itemElem.SetAttributeValue("FolderPath", normalized + "\\");
+    }
+
+    public async Task<PlcItemResult> SetMethodAsync(string plcProjPath, string pouName, string methodName, string declaration, string implementation, string? accessModifier = null, string? folder = null, CancellationToken ct = default)
     {
         try
         {
@@ -411,6 +488,7 @@ $"""
                 if (decl != null) decl.ReplaceNodes(new XCData(finalDecl));
                 var st = methodElem.Descendants("ST").FirstOrDefault();
                 if (st != null) st.ReplaceNodes(new XCData(implementation));
+                if (folder != null) ApplyItemFolder(methodElem, pou, folder);
             }
             else
             {
@@ -421,6 +499,10 @@ $"""
                     new XElement("Declaration", new XCData(finalDecl)),
                     new XElement("Implementation", new XElement("ST", new XCData(implementation)))
                 );
+                if (!string.IsNullOrWhiteSpace(folder))
+                {
+                    ApplyItemFolder(newMethod, pou, folder);
+                }
                 pou.Add(newMethod);
             }
 
@@ -434,7 +516,7 @@ $"""
         }
     }
 
-    public async Task<PlcItemResult> SetPropertyAsync(string plcProjPath, string ownerName, string propertyName, string propertyType, string? getImplementation = null, string? setImplementation = null, string? accessModifier = null, CancellationToken ct = default)
+    public async Task<PlcItemResult> SetPropertyAsync(string plcProjPath, string ownerName, string propertyName, string propertyType, string? getImplementation = null, string? setImplementation = null, string? accessModifier = null, string? folder = null, CancellationToken ct = default)
     {
         try
         {
@@ -472,6 +554,7 @@ $"""
                     var st = propElem.Element("Set")?.Descendants("ST").FirstOrDefault();
                     if (st != null) st.ReplaceNodes(new XCData(setImplementation));
                 }
+                if (folder != null) ApplyItemFolder(propElem, owner, folder);
             }
             else
             {
@@ -512,6 +595,11 @@ $"""
                     newProp.Add(setElem);
                 }
 
+                if (!string.IsNullOrWhiteSpace(folder))
+                {
+                    ApplyItemFolder(newProp, owner, folder);
+                }
+
                 owner.Add(newProp);
             }
 
@@ -522,6 +610,151 @@ $"""
         {
             _logger.LogError(ex, "Error setting Property {Name} in {Owner}", propertyName, ownerName);
             return new PlcItemResult(false, propertyName, "Property", null, ex.Message);
+        }
+    }
+
+    public async Task<PlcItemResult> AddPouFolderAsync(string plcProjPath, string pouName, string folderName, CancellationToken ct = default)
+    {
+        try
+        {
+            string projFile = ResolvePlcProj(plcProjPath);
+            string projDir = Path.GetDirectoryName(projFile)!;
+            string[] candidates = Directory.GetFiles(projDir, $"{pouName}.Tc*", SearchOption.AllDirectories)
+                .Where(f => f.EndsWith(".TcPOU", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".TcIO", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+            if (candidates.Length == 0) return new PlcItemResult(false, folderName, "Folder", null, $"POU or Interface '{pouName}' not found.");
+
+            string filePath = candidates[0];
+            bool isInterface = filePath.EndsWith(".TcIO", StringComparison.OrdinalIgnoreCase);
+            string xmlText = await File.ReadAllTextAsync(filePath, ct);
+            var doc = XDocument.Parse(xmlText);
+            var owner = isInterface ? doc.Descendants("Itf").FirstOrDefault() : doc.Descendants("POU").FirstOrDefault();
+            if (owner == null) return new PlcItemResult(false, folderName, "Folder", null, "Invalid POU or Interface file structure.");
+
+            EnsureOwnerFolder(owner, folderName);
+
+            doc.Save(filePath);
+            return new PlcItemResult(true, folderName, "Folder", filePath);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error adding folder {Folder} in POU {Pou}", folderName, pouName);
+            return new PlcItemResult(false, folderName, "Folder", null, ex.Message);
+        }
+    }
+
+    public async Task<PlcItemResult> SetPouItemFolderAsync(string plcProjPath, string pouName, string itemName, string? folder = null, CancellationToken ct = default)
+    {
+        try
+        {
+            string projFile = ResolvePlcProj(plcProjPath);
+            string projDir = Path.GetDirectoryName(projFile)!;
+            string[] candidates = Directory.GetFiles(projDir, $"{pouName}.Tc*", SearchOption.AllDirectories)
+                .Where(f => f.EndsWith(".TcPOU", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".TcIO", StringComparison.OrdinalIgnoreCase))
+                .ToArray();
+
+            if (candidates.Length == 0) return new PlcItemResult(false, itemName, "Item", null, $"POU or Interface '{pouName}' not found.");
+
+            string filePath = candidates[0];
+            bool isInterface = filePath.EndsWith(".TcIO", StringComparison.OrdinalIgnoreCase);
+            string xmlText = await File.ReadAllTextAsync(filePath, ct);
+            var doc = XDocument.Parse(xmlText);
+            var owner = isInterface ? doc.Descendants("Itf").FirstOrDefault() : doc.Descendants("POU").FirstOrDefault();
+            if (owner == null) return new PlcItemResult(false, itemName, "Item", null, "Invalid POU or Interface file structure.");
+
+            var itemElem = owner.Elements()
+                .FirstOrDefault(e => (e.Name == "Method" || e.Name == "Property" || e.Name == "Action" || e.Name == "Transition") &&
+                                     string.Equals((string?)e.Attribute("Name"), itemName, StringComparison.OrdinalIgnoreCase));
+
+            if (itemElem == null)
+            {
+                return new PlcItemResult(false, itemName, "Item", null, $"Item '{itemName}' not found in '{pouName}'.");
+            }
+
+            ApplyItemFolder(itemElem, owner, folder);
+
+            doc.Save(filePath);
+            return new PlcItemResult(true, itemName, itemElem.Name.LocalName, filePath);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error setting folder for item {Item} in POU {Pou}", itemName, pouName);
+            return new PlcItemResult(false, itemName, "Item", null, ex.Message);
+        }
+    }
+
+    public async Task<PlcItemResult> DeletePouFolderAsync(string plcProjPath, string pouName, string folderName, bool recursive = false, CancellationToken ct = default)
+    {
+        try
+        {
+            string projFile = ResolvePlcProj(plcProjPath);
+            string projectDir = Path.GetDirectoryName(projFile)!;
+
+            string? filePath = null;
+            var pouFiles = Directory.GetFiles(projectDir, $"{pouName}.TcPOU", SearchOption.AllDirectories);
+            if (pouFiles.Length > 0) filePath = pouFiles[0];
+            else
+            {
+                var ioFiles = Directory.GetFiles(projectDir, $"{pouName}.TcIO", SearchOption.AllDirectories);
+                if (ioFiles.Length > 0) filePath = ioFiles[0];
+            }
+
+            if (filePath == null)
+                return new PlcItemResult(false, folderName, "Folder", null, $"Owner POU/Interface '{pouName}' not found.");
+
+            string xmlText = await File.ReadAllTextAsync(filePath, ct);
+            var doc = XDocument.Parse(xmlText);
+            var owner = doc.Descendants("POU").FirstOrDefault() ?? doc.Descendants("Itf").FirstOrDefault();
+            if (owner == null) return new PlcItemResult(false, folderName, "Folder", filePath, "Invalid POU/Itf XML structure.");
+
+            string normFolder = folderName.Replace('/', '\\').Trim('\\');
+            string targetPrefix = normFolder + "\\";
+
+            var targetFolder = owner.Elements("Folder")
+                .FirstOrDefault(f => string.Equals((string?)f.Attribute("Name"), normFolder, StringComparison.OrdinalIgnoreCase) ||
+                                     string.Equals(((string?)f.Attribute("FolderPath") ?? "") + (string?)f.Attribute("Name"), normFolder, StringComparison.OrdinalIgnoreCase));
+
+            if (targetFolder == null)
+            {
+                return new PlcItemResult(false, folderName, "Folder", filePath, $"Folder '{folderName}' not found in '{pouName}'.");
+            }
+
+            var itemsInFolder = owner.Elements()
+                .Where(e => {
+                    string? fp = (string?)e.Attribute("FolderPath");
+                    return fp != null && (fp.Equals(targetPrefix, StringComparison.OrdinalIgnoreCase) || fp.StartsWith(targetPrefix, StringComparison.OrdinalIgnoreCase));
+                })
+                .ToList();
+
+            if (recursive)
+            {
+                foreach (var item in itemsInFolder) item.Remove();
+                var subfolders = owner.Elements("Folder")
+                    .Where(f => {
+                        string? fp = (string?)f.Attribute("FolderPath");
+                        return fp != null && (fp.Equals(targetPrefix, StringComparison.OrdinalIgnoreCase) || fp.StartsWith(targetPrefix, StringComparison.OrdinalIgnoreCase));
+                    })
+                    .ToList();
+                foreach (var sf in subfolders) sf.Remove();
+            }
+            else
+            {
+                foreach (var item in itemsInFolder)
+                {
+                    item.Attribute("FolderPath")?.Remove();
+                }
+            }
+
+            targetFolder.Remove();
+
+            doc.Save(filePath);
+            return new PlcItemResult(true, folderName, "Folder", filePath);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to delete folder {Folder} from {Pou}", folderName, pouName);
+            return new PlcItemResult(false, folderName, "Folder", null, ex.Message);
         }
     }
 

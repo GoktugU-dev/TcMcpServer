@@ -86,8 +86,13 @@ public interface ITwinCatPlcCodeService
     Task<PlcItemResult> UpdateDutAsync(string plcProjPath, string name, string declaration, CancellationToken ct = default);
     Task<PlcItemResult> UpdateGvlAsync(string plcProjPath, string name, string declaration, CancellationToken ct = default);
     Task<PlcItemResult> UpdateInterfaceAsync(string plcProjPath, string name, string declaration, string? innerXml = null, CancellationToken ct = default);
-    Task<PlcItemResult> SetMethodAsync(string plcProjPath, string pouName, string methodName, string declaration, string implementation, string? accessModifier = null, CancellationToken ct = default);
-    Task<PlcItemResult> SetPropertyAsync(string plcProjPath, string ownerName, string propertyName, string propertyType, string? getImplementation = null, string? setImplementation = null, string? accessModifier = null, CancellationToken ct = default);
+    Task<PlcItemResult> SetMethodAsync(string plcProjPath, string pouName, string methodName, string declaration, string implementation, string? accessModifier = null, string? folder = null, CancellationToken ct = default);
+    Task<PlcItemResult> SetPropertyAsync(string plcProjPath, string ownerName, string propertyName, string propertyType, string? getImplementation = null, string? setImplementation = null, string? accessModifier = null, string? folder = null, CancellationToken ct = default);
+
+    // POU Internal Folder Management
+    Task<PlcItemResult> AddPouFolderAsync(string plcProjPath, string pouName, string folderName, CancellationToken ct = default);
+    Task<PlcItemResult> SetPouItemFolderAsync(string plcProjPath, string pouName, string itemName, string? folder = null, CancellationToken ct = default);
+    Task<PlcItemResult> DeletePouFolderAsync(string plcProjPath, string pouName, string folderName, bool recursive = false, CancellationToken ct = default);
 
     // Code Quality & Linting
     Task<PlcLintResult> LintProjectAsync(string plcProjPath, CancellationToken ct = default);

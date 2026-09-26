@@ -170,8 +170,11 @@ TcMcpServer exposes **77 native MCP tools** across 15 comprehensive pillars:
 | `plc_update_gvl` | Update declaration of existing GVL. |
 | `plc_update_dut` | Update declaration of existing DUT. |
 | `plc_update_interface` | Update declaration and XML methods/properties of existing Interface. |
-| `plc_set_method` | Add/update method on POU with access modifier (`PUBLIC`, `PRIVATE`, `PROTECTED`, `INTERNAL`). |
-| `plc_set_property` | Add/update property on POU or Interface with Getter/Setter and access modifier. |
+| `plc_set_method` | Add/update method on POU with access modifier (`PUBLIC`, `PRIVATE`, `PROTECTED`, `INTERNAL`) and optional `folder` inside POU. |
+| `plc_set_property` | Add/update property on POU or Interface with Getter/Setter, access modifier, and optional `folder` inside POU. |
+| `plc_add_pou_folder` | Add an internal folder inside an existing POU or Interface (`.TcPOU`, `.TcIO`) to organize Methods, Properties, and Actions. |
+| `plc_set_item_folder` | Move an existing Method, Property, Action, or Transition into or out of a folder inside a POU. |
+| `plc_delete_pou_folder` | Delete a folder inside an existing POU or Interface, with optional recursive deletion of contained items. |
 | `plc_delete_item` | Delete POU, GVL, DUT, or Interface from disk and remove `<Compile Include="..." />` from `.plcproj`. |
 | `plc_delete_method` | Remove specific `<Method>` XML element from POU. |
 | `plc_delete_property` | Remove specific `<Property>` XML element from POU or Interface. |
