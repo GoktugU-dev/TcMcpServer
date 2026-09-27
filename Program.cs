@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
+using TcMcpServer.Core;
 using TcMcpServer.Services;
 using TcMcpServer.Tools;
 
@@ -48,4 +49,28 @@ if (args.Length > 0 && args[0].Equals("--open", StringComparison.OrdinalIgnoreCa
     return;
 }
 
+// Watch parent process lifetime: if IDE or parent process terminates, cleanly shutdown TcMcpServer
+ParentProcessWatcher.StartWatchingParent(() =>
+{
+    try
+    {
+        var aiService = app.Services.GetService<ITwinCatAiService>();
+        aiService?.Dispose();
+    }
+    catch { }
+});
+
+AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+{
+    try
+    {
+        var aiService = app.Services.GetService<ITwinCatAiService>();
+        aiService?.Dispose();
+    }
+    catch { }
+};
+
 await app.RunAsync();
+
+// Ensure immediate and clean process termination when transport closes
+Environment.Exit(0);

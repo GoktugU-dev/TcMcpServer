@@ -28,6 +28,14 @@ public class TwinCatAiService : ITwinCatAiService
     public TwinCatAiService(ILogger<TwinCatAiService> logger)
     {
         _logger = logger;
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            try
+            {
+                CleanupActiveDte(forceQuitIfOwned: true);
+            }
+            catch { }
+        };
     }
 
     public static string? FindTwinCatProjectTemplate()
@@ -142,6 +150,13 @@ public class TwinCatAiService : ITwinCatAiService
                     }
                     _activeDte = dte;
                     _ownsDteInstance = true;
+                    try
+                    {
+                        GetWindowThreadProcessId((IntPtr)dte.MainWindow.HWnd, out uint procId);
+                        _ownedDteProcessId = (int)procId;
+                        Console.Error.WriteLine($"[TwinCatAiService] Spawned DTE Process ID: {_ownedDteProcessId}");
+                    }
+                    catch { }
                 }
 
                 try
