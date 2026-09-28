@@ -259,6 +259,80 @@ public class TwinCatAiService : ITwinCatAiService
         });
     }
 
+    public async Task<TwinCatActionResult> CreateHmiSolutionAsync(
+        string destinationFolder,
+        string solutionName,
+        string? hmiProjectName = null,
+        string? controlLibName = null,
+        string? sampleControlName = null,
+        string tsVersion = "5.9.2",
+        CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(destinationFolder))
+            return new TwinCatActionResult(false, "destinationFolder cannot be empty.");
+        if (string.IsNullOrWhiteSpace(solutionName))
+            return new TwinCatActionResult(false, "solutionName cannot be empty.");
+
+        string pureSolutionName = Path.GetFileNameWithoutExtension(solutionName.Trim());
+        string actualHmiName = string.IsNullOrWhiteSpace(hmiProjectName) ? pureSolutionName : hmiProjectName.Trim();
+        string actualControlLibName = string.IsNullOrWhiteSpace(controlLibName) ? $"{pureSolutionName}.Controls" : controlLibName.Trim();
+        string actualControlName = string.IsNullOrWhiteSpace(sampleControlName) ? $"{actualControlLibName.Replace('.', '_')}Control" : sampleControlName.Trim();
+
+        try
+        {
+            // Locate scaffold script
+            string scriptPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "scripts", "scaffold-hmi.js");
+            if (!File.Exists(scriptPath))
+            {
+                scriptPath = Path.Combine(Environment.CurrentDirectory, "scripts", "scaffold-hmi.js");
+            }
+            if (!File.Exists(scriptPath))
+            {
+                scriptPath = @"C:\Tools\scripts\scaffold-hmi.js";
+            }
+
+            if (!File.Exists(scriptPath))
+            {
+                return new TwinCatActionResult(false, $"Scaffolding script not found at {scriptPath}");
+            }
+
+            var startInfo = new System.Diagnostics.ProcessStartInfo
+            {
+                FileName = "node",
+                Arguments = $"\"{scriptPath}\" --name \"{pureSolutionName}\" --dest \"{destinationFolder}\" --hmi \"{actualHmiName}\" --control \"{actualControlLibName}\" --sample-control \"{actualControlName}\" --ts \"{tsVersion}\"",
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+
+            using var process = System.Diagnostics.Process.Start(startInfo);
+            if (process == null)
+            {
+                return new TwinCatActionResult(false, "Failed to start node process for HMI scaffolding.");
+            }
+
+            string stdout = await process.StandardOutput.ReadToEndAsync(ct);
+            string stderr = await process.StandardError.ReadToEndAsync(ct);
+            await process.WaitForExitAsync(ct);
+
+            if (process.ExitCode != 0)
+            {
+                return new TwinCatActionResult(false, $"HMI scaffolding failed with exit code {process.ExitCode}: {stderr}");
+            }
+
+            string slnPath = Path.Combine(destinationFolder, pureSolutionName, $"{pureSolutionName}.sln");
+            _activeSolutionPath = slnPath;
+
+            return new TwinCatActionResult(true, $"TwinCAT HMI Solution '{pureSolutionName}' created successfully with Framework Control '{actualControlLibName}'.", stdout);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to create HMI solution {SolutionName} in {Folder}", pureSolutionName, destinationFolder);
+            return new TwinCatActionResult(false, $"CreateHmiSolution failed: {ex.Message}");
+        }
+    }
+
     public async Task<TwinCatActionResult> AddProjectAsync(
         string solutionPath,
         string projectName,

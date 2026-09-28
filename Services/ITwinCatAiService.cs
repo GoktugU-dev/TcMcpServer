@@ -100,6 +100,7 @@ public interface ITwinCatAiService : IDisposable
 {
     // Solution & Lifecycle
     Task<TwinCatActionResult> CreateSolutionAsync(string solutionFolder, string solutionName, string? projectName = null, bool addPlcProject = true, string? plcProjectName = null, string plcTemplate = "Standard PLC Template", CancellationToken ct = default);
+    Task<TwinCatActionResult> CreateHmiSolutionAsync(string destinationFolder, string solutionName, string? hmiProjectName = null, string? controlLibName = null, string? sampleControlName = null, string tsVersion = "5.9.2", CancellationToken ct = default);
     Task<TwinCatActionResult> AddProjectAsync(string solutionPath, string projectName, string? destinationFolder = null, string? templatePath = null, CancellationToken ct = default);
     Task<TwinCatActionResult> AddPlcProjectAsync(string solutionPath, string plcProjectName, string templateOrPlcProjPath = "Standard PLC Template", int copyMode = 0, CancellationToken ct = default);
     Task<TwinCatActionResult> DeletePlcProjectAsync(string solutionPath, string plcProjectName, bool deleteFromDisk = false, CancellationToken ct = default);

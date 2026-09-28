@@ -33,6 +33,21 @@ public class TwinCatAiTools
     }
 
     [McpServerTool]
+    [Description("Create a brand-new TwinCAT HMI Solution (.sln), HMI Project (.hmiproj), and Framework Control Project (.hmiextproj) from golden reference templates with automated ProjectReference, TcHmiSrv URLMAP, and tchmiconfig.json integration.")]
+    public async Task<string> TwinCatCreateHmiSolution(
+        [Description("Directory folder where the new solution folder will be created")] string destinationFolder,
+        [Description("Name of the solution (e.g. 'PackagingHmi')")] string solutionName,
+        [Description("Name of the HMI project (default: same as solution name)")] string? hmiProjectName = null,
+        [Description("Name of the framework control library project (default: '{SolutionName}.Controls')")] string? controlLibName = null,
+        [Description("Name of the initial framework control (default: '{ControlLibName}Control')")] string? sampleControlName = null,
+        [Description("TypeScript MSBuild package version (default: '5.9.2')")] string tsVersion = "5.9.2",
+        CancellationToken ct = default)
+    {
+        var result = await _aiService.CreateHmiSolutionAsync(destinationFolder, solutionName, hmiProjectName, controlLibName, sampleControlName, tsVersion, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
     [Description("Add a new TwinCAT XAE project (.tsproj) to an existing open solution using Beckhoff project template.")]
     public async Task<string> TwinCatAddProject(
         [Description("Full path to the TwinCAT solution file (.sln)")] string solutionPath,
