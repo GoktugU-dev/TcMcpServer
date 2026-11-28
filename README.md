@@ -2,6 +2,26 @@
 
 A high-performance, industrial-grade **Model Context Protocol (MCP)** server for **Beckhoff TwinCAT 3**, bridging AI assistants with TwinCAT ADS Runtime, Visual Studio Automation Interface (DTE), Motion/NC, Fieldbus (EtherCAT CoE), EventLogger, and PLC codebase engineering.
 
+## Build and run
+
+Target Windows with the .NET 9 SDK and install the TwinCAT engineering or ADS
+components required by the tools you use.
+
+```powershell
+dotnet build TcMcpServer.sln -c Release
+dotnet .\bin\Release\net9.0-windows\TcMcpServer.dll
+```
+
+Configure your MCP client for stdio with the absolute DLL path. The HMI
+scaffolding tool also needs Node.js 18 or later on `PATH`. The build and publish
+outputs include its template and script in the `Scaffolding` directory. Keep
+that directory alongside the server when copying its output.
+
+The scaffold generates the TwinCAT HMI solution, HMI project, and companion
+framework control project without opening TwinCAT. Use TwinCAT HMI Engineering
+to restore its Beckhoff packages and configure deployment certificates and user
+accounts for each generated project.
+
 ---
 
 ## Architecture Overview

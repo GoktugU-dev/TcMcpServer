@@ -280,16 +280,7 @@ public class TwinCatAiService : ITwinCatAiService
 
         try
         {
-            // Locate scaffold script
-            string scriptPath = Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "scripts", "scaffold-hmi.js");
-            if (!File.Exists(scriptPath))
-            {
-                scriptPath = Path.Combine(Environment.CurrentDirectory, "scripts", "scaffold-hmi.js");
-            }
-            if (!File.Exists(scriptPath))
-            {
-                scriptPath = @"C:\Tools\scripts\scaffold-hmi.js";
-            }
+            string scriptPath = Path.Combine(AppContext.BaseDirectory, "Scaffolding", "scaffold-hmi.js");
 
             if (!File.Exists(scriptPath))
             {
@@ -299,12 +290,25 @@ public class TwinCatAiService : ITwinCatAiService
             var startInfo = new System.Diagnostics.ProcessStartInfo
             {
                 FileName = "node",
-                Arguments = $"\"{scriptPath}\" --name \"{pureSolutionName}\" --dest \"{destinationFolder}\" --hmi \"{actualHmiName}\" --control \"{actualControlLibName}\" --sample-control \"{actualControlName}\" --ts \"{tsVersion}\"",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
+
+            startInfo.ArgumentList.Add(scriptPath);
+            startInfo.ArgumentList.Add("--name");
+            startInfo.ArgumentList.Add(pureSolutionName);
+            startInfo.ArgumentList.Add("--dest");
+            startInfo.ArgumentList.Add(destinationFolder);
+            startInfo.ArgumentList.Add("--hmi");
+            startInfo.ArgumentList.Add(actualHmiName);
+            startInfo.ArgumentList.Add("--control");
+            startInfo.ArgumentList.Add(actualControlLibName);
+            startInfo.ArgumentList.Add("--sample-control");
+            startInfo.ArgumentList.Add(actualControlName);
+            startInfo.ArgumentList.Add("--ts");
+            startInfo.ArgumentList.Add(tsVersion);
 
             using var process = System.Diagnostics.Process.Start(startInfo);
             if (process == null)
@@ -312,16 +316,24 @@ public class TwinCatAiService : ITwinCatAiService
                 return new TwinCatActionResult(false, "Failed to start node process for HMI scaffolding.");
             }
 
-            string stdout = await process.StandardOutput.ReadToEndAsync(ct);
-            string stderr = await process.StandardError.ReadToEndAsync(ct);
+            Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
+            Task<string> stderrTask = process.StandardError.ReadToEndAsync(ct);
             await process.WaitForExitAsync(ct);
+            string stdout = await stdoutTask;
+            string stderr = await stderrTask;
 
             if (process.ExitCode != 0)
             {
                 return new TwinCatActionResult(false, $"HMI scaffolding failed with exit code {process.ExitCode}: {stderr}");
             }
 
-            string slnPath = Path.Combine(destinationFolder, pureSolutionName, $"{pureSolutionName}.sln");
+            string outputDirectory = Path.GetFullPath(destinationFolder);
+            if (!string.Equals(Path.GetFileName(Path.TrimEndingDirectorySeparator(outputDirectory)),
+                pureSolutionName, StringComparison.OrdinalIgnoreCase))
+            {
+                outputDirectory = Path.Combine(outputDirectory, pureSolutionName);
+            }
+            string slnPath = Path.Combine(outputDirectory, $"{pureSolutionName}.sln");
             _activeSolutionPath = slnPath;
 
             return new TwinCatActionResult(true, $"TwinCAT HMI Solution '{pureSolutionName}' created successfully with Framework Control '{actualControlLibName}'.", stdout);
