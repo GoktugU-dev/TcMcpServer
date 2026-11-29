@@ -16,7 +16,7 @@ See the [MCP tool catalog](#mcp-tool-catalog) for the complete list. The server'
 
 ## Requirements
 
-- Windows and the .NET 9 SDK to build from source. The framework-dependent output needs the .NET 9 runtime.
+- Windows and the .NET 10 SDK to build from source. The framework-dependent output needs the .NET 10 runtime.
 - TwinCAT XAE integrated with Visual Studio or a compatible TwinCAT XAE Shell for Automation Interface tools such as solution creation and compilation. PLC source tools read and edit engineering files directly.
 - A working ADS router and a reachable target runtime for ADS operations.
 - Node.js on `PATH` for HMI scaffolding. Opening and building a generated HMI solution also requires TwinCAT HMI Engineering and its Beckhoff packages.
@@ -40,7 +40,7 @@ Configure your MCP client to launch `dotnet` with the absolute path to the Relea
         "twincat": {
             "command": "dotnet",
             "args": [
-                "C:\\work\\TcMcpServer\\bin\\Release\\net9.0-windows\\TcMcpServer.dll"
+                "C:\\work\\TcMcpServer\\bin\\Release\\net10.0-windows\\TcMcpServer.dll"
             ]
         }
     }
@@ -73,7 +73,7 @@ The generator creates `PanelDemo` inside `C:\work`. It can use an existing empty
 The executable also supports one-shot XAE commands for scripts.
 
 ```powershell
-$server = '.\bin\Release\net9.0-windows\TcMcpServer.dll'
+$server = '.\bin\Release\net10.0-windows\TcMcpServer.dll'
 dotnet $server --build 'C:\work\Machine\Machine.sln' --rebuild
 dotnet $server --open 'C:\work\Machine\Machine.sln' --visible
 ```
@@ -86,13 +86,13 @@ XAE and ADS use separate target selection. `twincat_get_target_net_id` reads the
 
 Project variant tools depend on the Automation Interface exposed by the installed XAE version. The XAE build uses the selected configuration and platform. Select those settings in the engineering environment before calling the build tool.
 
-The two legacy EventLogger tools return unsupported results. Use `ads_browse_symbols` and `ads_read_symbol` to inspect PLC alarm flags. Use the native Beckhoff EventLogger interface to query events or acknowledge a specific event.
+Use `ads_browse_symbols` and `ads_read_symbol` to inspect PLC alarm flags. Use the native Beckhoff EventLogger interface to query events or acknowledge a specific event.
 
-The NC enable, jog, and halt tools return unsupported results. NC state reads and controller reset are separate operations. CoE SDO tools require the EtherCAT master AMS NetId and the slave's fixed address.
+NC state reads and controller reset are separate operations. CoE SDO tools require the EtherCAT master AMS NetId and the slave's fixed address.
 
 ## MCP tool catalog
 
-[PLC source and libraries](#plc-source-and-libraries) · [Solutions, builds and HMI](#solutions-builds-and-hmi) · [XAE targets and project configuration](#xae-targets-and-project-configuration) · [ADS symbol access](#ads-symbol-access) · [Runtime state and diagnostics](#runtime-state-and-diagnostics) · [EtherCAT and CoE](#ethercat-and-coe) · [NC axes](#nc-axes) · [EventLogger](#eventlogger)
+[PLC source and libraries](#plc-source-and-libraries) · [Solutions, builds and HMI](#solutions-builds-and-hmi) · [XAE targets and project configuration](#xae-targets-and-project-configuration) · [ADS symbol access](#ads-symbol-access) · [Runtime state and diagnostics](#runtime-state-and-diagnostics) · [EtherCAT and CoE](#ethercat-and-coe) · [NC axes](#nc-axes)
 
 ### PLC source and libraries
 
@@ -214,16 +214,6 @@ These tools work directly with PLC project files and can run without opening XAE
 | `twincat_add_nc_axis` | Add an NC axis to the XAE project configuration. |
 | `nc_get_axis_state` | Read live position, velocity, following error, and error ID for an NC axis via ADS. |
 | `nc_reset_axis` | Request an NC axis software reset to clear errors. |
-| `nc_enable_axis` | **Unsupported.** Legacy entry for enabling or disabling an NC axis. |
-| `nc_jog_axis` | **Unsupported.** Legacy entry for jogging an NC axis. |
-| `nc_halt_axis` | **Unsupported.** Legacy entry for a parameterized NC axis halt. |
-
-### EventLogger
-
-| MCP tool | What it does |
-| --- | --- |
-| `event_logger_get_active_alarms` | **Unsupported.** Use Beckhoff EventLogger to query active alarms. |
-| `event_logger_confirm_alarm` | **Unsupported.** Use Beckhoff EventLogger to acknowledge an alarm by event ID. |
 
 ## Source layout
 

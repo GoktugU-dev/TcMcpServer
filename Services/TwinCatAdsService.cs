@@ -602,22 +602,6 @@ public class TwinCatAdsService : ITwinCatAdsService
         }
     }
 
-    public Task<AdsStateResult> NcEnableAxisAsync(int axisId = 1, bool enable = true, double overridePercent = 100.0, string? netId = null, CancellationToken ct = default)
-        => UnsupportedNcCommand("Axis enable", ct);
-
-    public Task<AdsStateResult> NcJogAxisAsync(int axisId = 1, int direction = 1, double velocity = 10.0, string? netId = null, CancellationToken ct = default)
-        => UnsupportedNcCommand("Axis jogging", ct);
-
-    public Task<AdsStateResult> NcHaltAxisAsync(int axisId = 1, double deceleration = 1000.0, string? netId = null, CancellationToken ct = default)
-        => UnsupportedNcCommand("Parameterized axis halt", ct);
-
-    private static Task<AdsStateResult> UnsupportedNcCommand(string command, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        return Task.FromResult(new AdsStateResult(false, "Unsupported", 0,
-            $"{command} requires a configured and validated TwinCAT motion interface."));
-    }
-
     public Task<TwinCatSystemInfoResult> GetSystemInfoAsync(string? netId = null, CancellationToken ct = default)
     {
         try
@@ -738,20 +722,6 @@ public class TwinCatAdsService : ITwinCatAdsService
             _logger.LogError(ex, "Failed to retrieve TwinCAT licenses");
             return Task.FromResult(new TwinCatLicensesResult(false, null, licenses, ex.Message));
         }
-    }
-
-    public Task<EventLoggerAlarmsResult> GetActiveAlarmsAsync(string? netId = null, int port = 10000, CancellationToken ct = default)
-    {
-        ct.ThrowIfCancellationRequested();
-        return Task.FromResult(new EventLoggerAlarmsResult(false, 0, [],
-            "The TwinCAT EventLogger service is unavailable through this server. Use ADS symbol browsing for PLC alarm flags."));
-    }
-
-    public Task<AdsStateResult> ConfirmAlarmAsync(uint eventId, string? eventClass = null, string? netId = null, int port = 10000, CancellationToken ct = default)
-    {
-        ct.ThrowIfCancellationRequested();
-        return Task.FromResult(new AdsStateResult(false, "Unsupported", 0,
-            "Confirming an alarm requires access to the TwinCAT EventLogger service."));
     }
 
     public async Task<AdsSnapshotResult> SnapshotSymbolsAsync(IEnumerable<string> symbolNames, string? outputPath = null, string? netId = null, int port = 851, CancellationToken ct = default)

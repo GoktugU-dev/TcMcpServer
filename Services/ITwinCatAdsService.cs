@@ -95,24 +95,6 @@ public record TwinCatLicensesResult(
     string? ErrorMessage = null
 );
 
-public record ActiveAlarmItem(
-    string EventClass,
-    uint EventId,
-    string Message,
-    string Severity,
-    DateTime Timestamp,
-    bool ConfirmationRequired,
-    bool Confirmed,
-    string SourceName
-);
-
-public record EventLoggerAlarmsResult(
-    bool Success,
-    int TotalCount,
-    List<ActiveAlarmItem> Alarms,
-    string? ErrorMessage = null
-);
-
 public record AdsSnapshotResult(
     bool Success,
     DateTime Timestamp,
@@ -161,9 +143,6 @@ public interface ITwinCatAdsService
     // NC Motion Live Diagnostics & Control (Port 500)
     Task<NcAxisStateResult> NcGetAxisStateAsync(int axisId = 1, string? netId = null, CancellationToken ct = default);
     Task<AdsStateResult> NcResetAxisAsync(int axisId = 1, string? netId = null, CancellationToken ct = default);
-    Task<AdsStateResult> NcEnableAxisAsync(int axisId = 1, bool enable = true, double overridePercent = 100.0, string? netId = null, CancellationToken ct = default);
-    Task<AdsStateResult> NcJogAxisAsync(int axisId = 1, int direction = 1, double velocity = 10.0, string? netId = null, CancellationToken ct = default);
-    Task<AdsStateResult> NcHaltAxisAsync(int axisId = 1, double deceleration = 1000.0, string? netId = null, CancellationToken ct = default);
 
     // EtherCAT CoE (CANopen over EtherCAT SDO)
     Task<CoeSdoResult> ReadCoeSdoAsync(int index, int subIndex, int length = 4, string? netId = null, int port = 0xFFFF, CancellationToken ct = default);
@@ -172,10 +151,6 @@ public interface ITwinCatAdsService
     // System Diagnostics & Licensing (Port 10000)
     Task<TwinCatSystemInfoResult> GetSystemInfoAsync(string? netId = null, CancellationToken ct = default);
     Task<TwinCatLicensesResult> GetLicensesAsync(string? netId = null, CancellationToken ct = default);
-
-    // EventLogger & Alarms
-    Task<EventLoggerAlarmsResult> GetActiveAlarmsAsync(string? netId = null, int port = 10000, CancellationToken ct = default);
-    Task<AdsStateResult> ConfirmAlarmAsync(uint eventId, string? eventClass = null, string? netId = null, int port = 10000, CancellationToken ct = default);
 
     // Diagnostic Snapshot & Live Watch
     Task<AdsSnapshotResult> SnapshotSymbolsAsync(IEnumerable<string> symbolNames, string? outputPath = null, string? netId = null, int port = 851, CancellationToken ct = default);

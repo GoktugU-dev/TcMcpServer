@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 // Build Release first. Set TCMCP_SERVER_DLL to use a Release build outside the checkout.
-const defaultServer = new URL('../bin/Release/net9.0-windows/TcMcpServer.dll', import.meta.url);
+const defaultServer = new URL('../bin/Release/net10.0-windows/TcMcpServer.dll', import.meta.url);
 const server = process.env.TCMCP_SERVER_DLL
     ? resolve(process.env.TCMCP_SERVER_DLL)
     : fileURLToPath(defaultServer);

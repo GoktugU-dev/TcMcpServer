@@ -207,68 +207,6 @@ public class TwinCatAdsTools
     }
 
     [McpServerTool]
-    [Description("Query TwinCAT EventLogger alarms. This server currently returns an explicit unsupported result.")]
-    public async Task<string> EventLoggerGetActiveAlarms(
-        [Description("AMS NetId of target system (leave empty or null for Local)")] string? amsNetId = null,
-        [Description("ADS Port (default 10000 for System Service / 851 for PLC runtime)")] int port = 10000,
-        CancellationToken ct = default)
-    {
-        var result = await _adsService.GetActiveAlarmsAsync(amsNetId, port, ct);
-        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
-    }
-
-    [McpServerTool]
-    [Description("Confirm a TwinCAT EventLogger alarm by its event ID. This server currently returns an explicit unsupported result.")]
-    public async Task<string> EventLoggerConfirmAlarm(
-        [Description("Unique Event ID / Alarm ID to confirm")] uint eventId,
-        [Description("Optional Event Class name")] string? eventClass = null,
-        [Description("AMS NetId of target system (leave empty or null for Local)")] string? amsNetId = null,
-        [Description("ADS Port (default 10000)")] int port = 10000,
-        CancellationToken ct = default)
-    {
-        var result = await _adsService.ConfirmAlarmAsync(eventId, eventClass, amsNetId, port, ct);
-        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
-    }
-
-    [McpServerTool]
-    [Description("Request NC axis enable. This server currently returns an explicit unsupported result.")]
-    public async Task<string> NcEnableAxis(
-        [Description("Numeric NC axis ID (1, 2, ...)")] int axisId = 1,
-        [Description("Whether to enable (true) or disable (false) the axis")] bool enable = true,
-        [Description("Axis velocity override percentage (0.0 to 100.0, default 100.0)")] double overridePercent = 100.0,
-        [Description("AMS NetId of target system (leave empty for Local)")] string? amsNetId = null,
-        CancellationToken ct = default)
-    {
-        var result = await _adsService.NcEnableAxisAsync(axisId, enable, overridePercent, amsNetId, ct);
-        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
-    }
-
-    [McpServerTool]
-    [Description("Request NC axis jogging. This server currently returns an explicit unsupported result.")]
-    public async Task<string> NcJogAxis(
-        [Description("Numeric NC axis ID (1, 2, ...)")] int axisId = 1,
-        [Description("Direction: +1 for positive, -1 for negative")] int direction = 1,
-        [Description("Jog velocity in mm/s or deg/s (default 10.0)")] double velocity = 10.0,
-        [Description("AMS NetId of target system (leave empty for Local)")] string? amsNetId = null,
-        CancellationToken ct = default)
-    {
-        var result = await _adsService.NcJogAxisAsync(axisId, direction, velocity, amsNetId, ct);
-        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
-    }
-
-    [McpServerTool]
-    [Description("Request a parameterized NC axis halt. This server currently returns an explicit unsupported result.")]
-    public async Task<string> NcHaltAxis(
-        [Description("Numeric NC axis ID (1, 2, ...)")] int axisId = 1,
-        [Description("Deceleration in mm/s² or deg/s² (default 1000.0)")] double deceleration = 1000.0,
-        [Description("AMS NetId of target system (leave empty for Local)")] string? amsNetId = null,
-        CancellationToken ct = default)
-    {
-        var result = await _adsService.NcHaltAxisAsync(axisId, deceleration, amsNetId, ct);
-        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
-    }
-
-    [McpServerTool]
     [Description("Capture an instant diagnostic snapshot of specified PLC symbols and optionally save as a JSON black-box report.")]
     public async Task<string> AdsSnapshotSymbols(
         [Description("List of PLC symbol names to capture (e.g. ['MAIN.bError', 'MAIN.nState', 'GVL.fPressure'])")] List<string> symbolNames,
