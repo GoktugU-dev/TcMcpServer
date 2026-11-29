@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -63,10 +64,12 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
             var startInfo = new ProcessStartInfo
             {
                 FileName = compareToolPath,
-                Arguments = args,
                 UseShellExecute = false,
                 CreateNoWindow = true
             };
+
+            foreach (string argument in new[] { "/filel", Path.GetFullPath(projectPathA), "/filer", Path.GetFullPath(projectPathB), "/dl", dl, "/dr", dr })
+                startInfo.ArgumentList.Add(argument);
 
             using var process = Process.Start(startInfo);
             if (process != null)
@@ -85,6 +88,10 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
 
             return new { Success = false, Message = "Failed to launch TcProjectCompare.exe process." };
         }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             return new { Success = false, Error = ex.Message, StackTrace = ex.StackTrace };
@@ -95,21 +102,19 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
     {
         try
         {
+            if (slaveAddress < 1 || slaveAddress > ushort.MaxValue)
+                return new { Success = false, Message = "The EtherCAT slave address must be between 1 and 65535." };
+
             using var client = new AdsClient();
             int actualPort = port > 0 ? port : 0xFFFF;
             client.Connect(netId, actualPort);
 
-            // IndexGroup 0x00000009 = EtherCAT Slave AL Status
-            // IndexOffset = Slave Address (e.g. 1001)
-            uint indexGroup = 0x00000009;
-            uint indexOffset = (uint)slaveAddress;
-
-            var result = await client.ReadAnyAsync<ushort>(indexGroup, indexOffset, ct);
-
+            // The master returns one status byte followed by one link-status byte.
+            var result = await client.ReadAnyAsync<ushort>(0x00000009, (uint)slaveAddress, ct);
             if (result.Succeeded)
             {
-                ushort alStatus = result.Value;
-                byte state = (byte)(alStatus & 0x0F);
+                ushort rawStatus = result.Value;
+                byte state = (byte)(rawStatus & 0x0F);
                 string stateName = state switch
                 {
                     1 => "INIT",
@@ -120,37 +125,31 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
                     _ => $"UNKNOWN ({state})"
                 };
 
-                bool hasError = (alStatus & 0x0010) != 0;
-                string? errorCodeText = null;
-                ushort alStatusCode = 0;
-
-                if (hasError)
-                {
-                    try
-                    {
-                        var codeRes = await client.ReadAnyAsync<ushort>(0x0000000A, indexOffset, ct);
-                        if (codeRes.Succeeded)
-                        {
-                            alStatusCode = codeRes.Value;
-                            errorCodeText = GetAlStatusCodeDescription(alStatusCode);
-                        }
-                    }
-                    catch { }
-                }
+                bool hasError = (rawStatus & 0x0010) != 0;
+                bool identityMismatch = (rawStatus & 0x0020) != 0;
+                bool initializationError = (rawStatus & 0x0040) != 0;
+                byte linkStatus = (byte)(rawStatus >> 8);
 
                 return new
                 {
                     Success = true,
                     SlaveAddress = slaveAddress,
-                    RawStatus = $"0x{alStatus:X4}",
+                    RawStatus = $"0x{rawStatus:X4}",
                     State = stateName,
-                    HasError = hasError,
-                    AlStatusCode = hasError ? $"0x{alStatusCode:X4}" : null,
-                    ErrorDescription = errorCodeText
+                    HasError = hasError || identityMismatch || initializationError || (linkStatus & 0x0F) != 0,
+                    IdentityMismatch = identityMismatch,
+                    InitializationError = initializationError,
+                    LinkStatus = $"0x{linkStatus:X2}",
+                    AlStatusCode = (string?)null,
+                    ErrorDescription = hasError ? "EtherCAT slave reports an error state." : null
                 };
             }
 
-            return new { Success = false, Message = $"Failed to read slave state at address {slaveAddress} on port {actualPort}." };
+            return new { Success = false, Message = $"Failed to read slave state at address {slaveAddress} on port {actualPort}.", AdsErrorCode = result.ErrorCode.ToString() };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -162,37 +161,27 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
     {
         try
         {
+            if (slaveAddress < 1 || slaveAddress > ushort.MaxValue)
+                return new { Success = false, Message = "The EtherCAT slave address must be between 1 and 65535." };
+
             using var client = new AdsClient();
             int actualPort = port > 0 ? port : 0xFFFF;
             client.Connect(netId, actualPort);
 
-            // IndexGroup 0x0000000B reads slave diagnostic information / CRC counters
-            uint indexGroup = 0x0000000B;
-            uint indexOffset = (uint)slaveAddress;
+            // The master returns four consecutive 32-bit little-endian counters.
+            const int payloadLength = 4 * sizeof(uint);
+            var result = await client.ReadAsync(0x00000012, (uint)slaveAddress, payloadLength, ct);
+            if (!result.Succeeded)
+                return new { Success = false, Message = $"Failed to read CRC counters for slave {slaveAddress}.", AdsErrorCode = result.ErrorCode.ToString() };
 
-            var readRes = await client.ReadAnyAsync<ulong>(indexGroup, indexOffset, ct);
+            if (result.Data.Length != payloadLength)
+                return new { Success = false, Message = $"Expected {payloadLength} CRC counter bytes. Received {result.Data.Length}." };
 
-            if (readRes.Succeeded)
-            {
-                ulong val = readRes.Value;
-                ushort port0Crc = (ushort)(val & 0xFFFF);
-                ushort port1Crc = (ushort)((val >> 16) & 0xFFFF);
-                ushort port2Crc = (ushort)((val >> 32) & 0xFFFF);
-                ushort port3Crc = (ushort)((val >> 48) & 0xFFFF);
-
-                return new
-                {
-                    Success = true,
-                    SlaveAddress = slaveAddress,
-                    Port0CrcErrors = port0Crc,
-                    Port1CrcErrors = port1Crc,
-                    Port2CrcErrors = port2Crc,
-                    Port3CrcErrors = port3Crc,
-                    HasCrcErrors = (port0Crc + port1Crc + port2Crc + port3Crc) > 0
-                };
-            }
-
-            return new { Success = false, Message = $"Failed to read diagnostic CRC counters for slave {slaveAddress}." };
+            return DecodeCrcCounters(slaveAddress, result.Data.Span);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -210,13 +199,8 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
 
             var state = await client.ReadStateAsync(ct);
 
-            uint cpuLatency = 0;
-            try
-            {
-                var latRes = await client.ReadAnyAsync<uint>(0x00000100, 0x00000001, ct);
-                if (latRes.Succeeded) cpuLatency = latRes.Value;
-            }
-            catch { }
+            if (!state.Succeeded)
+                return new { Success = false, Message = "Failed to read the TwinCAT System Service state.", AdsErrorCode = state.ErrorCode.ToString() };
 
             return new
             {
@@ -224,9 +208,13 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
                 AmsNetId = netId,
                 SystemState = state.State.AdsState.ToString(),
                 DeviceState = state.State.DeviceState,
-                CpuLatencyNs = cpuLatency * 100,
-                Message = "TwinCAT Real-Time System Service queried successfully."
+                CpuLatencyNs = (ulong?)null,
+                Message = "TwinCAT System Service state read successfully. CPU latency is unavailable from this state query."
             };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -238,6 +226,10 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
     {
         try
         {
+            ct.ThrowIfCancellationRequested();
+            if (!Directory.Exists(solutionPath) && !File.Exists(solutionPath))
+                return Task.FromResult<object>(new { Success = false, Message = $"Solution path not found: {solutionPath}" });
+
             string solDir = Directory.Exists(solutionPath)
                 ? solutionPath
                 : Path.GetDirectoryName(Path.GetFullPath(solutionPath)) ?? "";
@@ -254,9 +246,11 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
             }
 
             var projects = new List<object>();
+            bool parseFailed = false;
 
             foreach (var splc in splcFiles)
             {
+                ct.ThrowIfCancellationRequested();
                 string prjName = Path.GetFileNameWithoutExtension(splc);
                 if (!string.IsNullOrEmpty(safeProjectName) && !string.Equals(prjName, safeProjectName, StringComparison.OrdinalIgnoreCase))
                 {
@@ -269,7 +263,6 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
                     var ns = doc.Root?.GetDefaultNamespace() ?? XNamespace.None;
 
                     string? signature = doc.Descendants(ns + "SafetyProjectCRC").FirstOrDefault()?.Value ??
-                                        doc.Descendants(ns + "CRC").FirstOrDefault()?.Value ??
                                         doc.Descendants(ns + "SafetyProjectSignature").FirstOrDefault()?.Value;
 
                     string? targetModel = doc.Descendants(ns + "TargetHardware").FirstOrDefault()?.Value ??
@@ -279,13 +272,14 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
                     {
                         ProjectName = prjName,
                         FilePath = splc,
-                        Signature = signature ?? "Uncalculated / Not compiled",
-                        TargetHardware = targetModel ?? "TwinSAFE Logic",
-                        IsCompiled = !string.IsNullOrEmpty(signature)
+                        Signature = string.IsNullOrWhiteSpace(signature) ? null : signature.Trim(),
+                        TargetHardware = targetModel,
+                        IsCompiled = (bool?)null
                     });
                 }
                 catch (Exception ex)
                 {
+                    parseFailed = true;
                     projects.Add(new
                     {
                         ProjectName = prjName,
@@ -297,10 +291,15 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
 
             return Task.FromResult<object>(new
             {
-                Success = true,
+                Success = projects.Count != 0 && !parseFailed,
+                Message = projects.Count == 0 ? $"No TwinSAFE project named '{safeProjectName}' was found." : null,
                 TotalSafetyProjects = projects.Count,
                 Projects = projects
             });
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return Task.FromCanceled<object>(ct);
         }
         catch (Exception ex)
         {
@@ -308,46 +307,22 @@ public class TwinCatAdvancedService : ITwinCatAdvancedService
         }
     }
 
-    private static string GetAlStatusCodeDescription(ushort code) => code switch
+    private static object DecodeCrcCounters(int slaveAddress, ReadOnlySpan<byte> payload)
     {
-        0x0000 => "No error",
-        0x0001 => "Unspecified error",
-        0x0002 => "No memory",
-        0x0011 => "Invalid requested state change",
-        0x0012 => "Unknown requested state",
-        0x0013 => "Bootstrap not supported",
-        0x0014 => "No valid firmware",
-        0x0015 => "Invalid mailbox configuration",
-        0x0016 => "Invalid mailbox configuration (2)",
-        0x0017 => "Invalid sync manager configuration",
-        0x0018 => "No valid inputs available",
-        0x0019 => "No valid outputs available",
-        0x001A => "Synchronization error",
-        0x001B => "Sync manager watchdog",
-        0x001C => "Invalid sync manager types",
-        0x001D => "Invalid output configuration",
-        0x001E => "Invalid input configuration",
-        0x001F => "Invalid watchdog configuration",
-        0x0020 => "Slave needs cold start",
-        0x0021 => "Slave needs INIT",
-        0x0022 => "Slave needs PREOP",
-        0x0023 => "Slave needs SAFEOP",
-        0x0024 => "Invalid input mapping",
-        0x0025 => "Invalid output mapping",
-        0x0026 => "Inconsistent settings",
-        0x0027 => "Freerun not supported",
-        0x0028 => "Synchronisation not supported",
-        0x0029 => "3-Buffer Mode not supported",
-        0x002A => "DC supported but not enabled",
-        0x002B => "Invalid DC sync0 cycle time",
-        0x002C => "Invalid DC sync1 cycle time",
-        0x0030 => "Invalid DC sync cycle time",
-        0x0035 => "DC cycle time too small",
-        0x0041 => "MBX_AOE error",
-        0x0042 => "MBX_EOE error",
-        0x0043 => "MBX_COE error",
-        0x0044 => "MBX_FOE error",
-        0x0045 => "MBX_SOE error",
-        _ => $"Vendor specific error (0x{code:X4})"
-    };
+        uint port0 = BinaryPrimitives.ReadUInt32LittleEndian(payload);
+        uint port1 = BinaryPrimitives.ReadUInt32LittleEndian(payload[4..]);
+        uint port2 = BinaryPrimitives.ReadUInt32LittleEndian(payload[8..]);
+        uint port3 = BinaryPrimitives.ReadUInt32LittleEndian(payload[12..]);
+
+        return new
+        {
+            Success = true,
+            SlaveAddress = slaveAddress,
+            Port0CrcErrors = port0,
+            Port1CrcErrors = port1,
+            Port2CrcErrors = port2,
+            Port3CrcErrors = port3,
+            HasCrcErrors = (port0 | port1 | port2 | port3) != 0
+        };
+    }
 }

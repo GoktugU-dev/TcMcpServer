@@ -17,7 +17,7 @@ public class TwinCatAdvancedTools
         _advancedService = advancedService;
     }
 
-    [McpServerTool]
+    [McpServerTool(Name = "twincat_get_ether_cat_slave_state")]
     [Description("Get the EtherCAT state (INIT, PREOP, SAFEOP, OP) and active error diagnostics of an EtherCAT slave device via ADS.")]
     public async Task<string> TwinCatGetEtherCatSlaveState(
         [Description("AMS NetId of the EtherCAT Master (e.g. '127.0.0.1.2.1')")] string netId,
@@ -29,7 +29,7 @@ public class TwinCatAdvancedTools
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 
-    [McpServerTool]
+    [McpServerTool(Name = "twincat_get_ether_cat_slave_crc_counters")]
     [Description("Read EtherCAT slave hardware Port 0-3 CRC error counters to diagnose physical layer cable damage or packet loss.")]
     public async Task<string> TwinCatGetEtherCatSlaveCrcCounters(
         [Description("AMS NetId of the EtherCAT Master (e.g. '127.0.0.1.2.1')")] string netId,
@@ -41,8 +41,8 @@ public class TwinCatAdvancedTools
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 
-    [McpServerTool]
-    [Description("Read TwinCAT Real-Time System Service status, run state, and CPU latency via ADS Port 10000.")]
+    [McpServerTool(Name = "twincat_get_system_realtime_info")]
+    [Description("Read the TwinCAT System Service ADS state and device state on port 10000.")]
     public async Task<string> TwinCatGetSystemRealtimeInfo(
         [Description("Target AMS NetId (e.g. '127.0.0.1.1.1')")] string netId = "127.0.0.1.1.1",
         CancellationToken ct = default)
@@ -51,8 +51,8 @@ public class TwinCatAdvancedTools
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 
-    [McpServerTool]
-    [Description("Read and verify TwinSAFE safety project signature (CRC) and target safety logic controller configuration.")]
+    [McpServerTool(Name = "twincat_read_safe_signature")]
+    [Description("Read saved TwinSAFE project signature (CRC) and target hardware metadata from .splcproj files.")]
     public async Task<string> TwinCatReadSafeSignature(
         [Description("Full path to the TwinCAT solution file (.sln) or directory")] string solutionPath,
         [Description("Optional name of specific TwinSAFE project (.splcproj)")] string? safeProjectName = null,
@@ -62,7 +62,7 @@ public class TwinCatAdvancedTools
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 
-    [McpServerTool]
+    [McpServerTool(Name = "twincat_compare_projects")]
     [Description("Compare two TwinCAT project or source files using Beckhoff TcProjectCompare.exe.")]
     public async Task<string> TwinCatCompareProjects(
         [Description("Full path to first project or file (.tsproj, .plcproj, etc.)")] string projectPathA,

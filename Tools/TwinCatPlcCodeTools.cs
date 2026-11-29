@@ -73,10 +73,20 @@ public class TwinCatPlcCodeTools
     }
 
     [McpServerTool]
-    [Description("Read the Structured Text declaration and implementation source code of an existing POU, GVL, or DUT.")]
+    [Description("List the PLC source files included in a project with their name, item type, and project-relative path.")]
+    public async Task<string> PlcListItems(
+        [Description("Full path to the .plcproj file or project directory")] string plcProjectPath,
+        CancellationToken ct = default)
+    {
+        var result = await _codeService.ListItemsAsync(plcProjectPath, ct);
+        return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
+    }
+
+    [McpServerTool]
+    [Description("Read the Structured Text declaration and implementation source code of an included POU, GVL, DUT, or interface.")]
     public async Task<string> PlcReadSource(
         [Description("Full path to the .plcproj file or project directory")] string plcProjectPath,
-        [Description("Name of the POU, GVL, or DUT to inspect")] string itemName,
+        [Description("Name of the POU, GVL, DUT, or interface to inspect")] string itemName,
         CancellationToken ct = default)
     {
         var result = await _codeService.ReadSourceAsync(plcProjectPath, itemName, ct);
@@ -239,7 +249,7 @@ public class TwinCatPlcCodeTools
     }
 
     [McpServerTool]
-    [Description("Delete a POU, GVL, DUT, or Interface (.TcPOU, .TcGVL, .TcDUT, .TcIO) from disk and remove its compile reference from the .plcproj.")]
+    [Description("Remove a POU, GVL, DUT, or interface from the .plcproj. Project-local source files are deleted. Linked files and files outside the project directory are retained.")]
     public async Task<string> PlcDeleteItem(
         [Description("Full path to the .plcproj file or project directory")] string plcProjectPath,
         [Description("Name of the item to delete (e.g. 'FB_Motor', 'ST_MotorStatus', 'GVL_App', 'I_Motor')")] string itemName,

@@ -163,9 +163,9 @@ public class TwinCatAdsTools
     public async Task<string> AdsReadCoeSdo(
         [Description("SDO 16-bit object index (e.g. 0x1018 or 4120)")] int index,
         [Description("SDO 8-bit sub-index (e.g. 1)")] int subIndex,
-        [Description("Data length in bytes (default 4)")] int length = 4,
-        [Description("AMS NetId of EtherCAT Master or target (leave empty for Local)")] string? amsNetId = null,
-        [Description("ADS Port (default 65535 / 0xFFFF for EtherCAT Master)")] int port = 0xFFFF,
+        [Description("AMS NetId configured on the EtherCAT master")] string amsNetId,
+        [Description("Fixed EtherCAT slave address as the ADS port (1–65534)")] int port,
+        [Description("Maximum data length in bytes (default 4)")] int length = 4,
         CancellationToken ct = default)
     {
         var result = await _adsService.ReadCoeSdoAsync(index, subIndex, length, amsNetId, port, ct);
@@ -178,16 +178,16 @@ public class TwinCatAdsTools
         [Description("SDO 16-bit object index (e.g. 0x6060)")] int index,
         [Description("SDO 8-bit sub-index (e.g. 0)")] int subIndex,
         [Description("Hex data string to write (e.g. '03' or '01 02')")] string dataHex,
-        [Description("AMS NetId of EtherCAT Master or target (leave empty for Local)")] string? amsNetId = null,
-        [Description("ADS Port (default 65535 / 0xFFFF for EtherCAT Master)")] int port = 0xFFFF,
+        [Description("AMS NetId configured on the EtherCAT master")] string amsNetId,
+        [Description("Fixed EtherCAT slave address as the ADS port (1–65534)")] int port,
         CancellationToken ct = default)
     {
         var result = await _adsService.WriteCoeSdoAsync(index, subIndex, dataHex, amsNetId, port, ct);
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 
-    [McpServerTool]
-    [Description("Read TwinCAT runtime system info (Version, Build, DeviceName, OS, CPU cores, Memory) via ADS Port 10000.")]
+    [McpServerTool(Name = "twincat_get_system_info")]
+    [Description("Read the TwinCAT target device name, reported version, and build via ADS port 10000.")]
     public async Task<string> TwinCatGetSystemInfo(
         [Description("AMS NetId of target system (leave empty or null for Local)")] string? amsNetId = null,
         CancellationToken ct = default)
@@ -196,10 +196,10 @@ public class TwinCatAdsTools
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 
-    [McpServerTool]
-    [Description("Inspect TwinCAT 3 licenses (TC1200, TF5000, etc.), expiration dates, and remaining trial days to prevent sudden runtime halt.")]
+    [McpServerTool(Name = "twincat_get_licenses")]
+    [Description("Inspect local TwinCAT 3 license files for expiration dates and remaining trial days.")]
     public async Task<string> TwinCatGetLicenses(
-        [Description("AMS NetId of target system (leave empty or null for Local)")] string? amsNetId = null,
+        [Description("Leave empty to inspect license files on the server host")] string? amsNetId = null,
         CancellationToken ct = default)
     {
         var result = await _adsService.GetLicensesAsync(amsNetId, ct);
@@ -207,7 +207,7 @@ public class TwinCatAdsTools
     }
 
     [McpServerTool]
-    [Description("Query active alarms and events from TwinCAT EventLogger (Severity, Message, Timestamp, Source).")]
+    [Description("Query TwinCAT EventLogger alarms. This server currently returns an explicit unsupported result.")]
     public async Task<string> EventLoggerGetActiveAlarms(
         [Description("AMS NetId of target system (leave empty or null for Local)")] string? amsNetId = null,
         [Description("ADS Port (default 10000 for System Service / 851 for PLC runtime)")] int port = 10000,
@@ -218,7 +218,7 @@ public class TwinCatAdsTools
     }
 
     [McpServerTool]
-    [Description("Acknowledge / confirm an active alarm in TwinCAT EventLogger or trigger alarm reset in PLC.")]
+    [Description("Confirm a TwinCAT EventLogger alarm by its event ID. This server currently returns an explicit unsupported result.")]
     public async Task<string> EventLoggerConfirmAlarm(
         [Description("Unique Event ID / Alarm ID to confirm")] uint eventId,
         [Description("Optional Event Class name")] string? eventClass = null,
@@ -231,7 +231,7 @@ public class TwinCatAdsTools
     }
 
     [McpServerTool]
-    [Description("Enable or disable an NC motion axis (Controller Enable & Feed Enables) via ADS Port 500.")]
+    [Description("Request NC axis enable. This server currently returns an explicit unsupported result.")]
     public async Task<string> NcEnableAxis(
         [Description("Numeric NC axis ID (1, 2, ...)")] int axisId = 1,
         [Description("Whether to enable (true) or disable (false) the axis")] bool enable = true,
@@ -244,7 +244,7 @@ public class TwinCatAdsTools
     }
 
     [McpServerTool]
-    [Description("Trigger manual Jog motion on an NC axis in positive (+1) or negative (-1) direction via ADS Port 500.")]
+    [Description("Request NC axis jogging. This server currently returns an explicit unsupported result.")]
     public async Task<string> NcJogAxis(
         [Description("Numeric NC axis ID (1, 2, ...)")] int axisId = 1,
         [Description("Direction: +1 for positive, -1 for negative")] int direction = 1,
@@ -257,7 +257,7 @@ public class TwinCatAdsTools
     }
 
     [McpServerTool]
-    [Description("Halt / stop an NC motion axis with specified deceleration via ADS Port 500.")]
+    [Description("Request a parameterized NC axis halt. This server currently returns an explicit unsupported result.")]
     public async Task<string> NcHaltAxis(
         [Description("Numeric NC axis ID (1, 2, ...)")] int axisId = 1,
         [Description("Deceleration in mm/sÂ² or deg/sÂ² (default 1000.0)")] double deceleration = 1000.0,

@@ -11,18 +11,18 @@ namespace TcMcpServer.Core;
 public sealed class StaTaskRunner : IDisposable
 {
     private readonly BlockingCollection<Action> _queue = new();
-    private readonly Thread _staThread;
+    private readonly object _gate = new();
     private bool _disposed;
 
     public StaTaskRunner()
     {
-        _staThread = new Thread(RunStaLoop)
+        var staThread = new Thread(RunStaLoop)
         {
             IsBackground = true,
             Name = "TwinCAT_STA_Worker"
         };
-        _staThread.SetApartmentState(ApartmentState.STA);
-        _staThread.Start();
+        staThread.SetApartmentState(ApartmentState.STA);
+        staThread.Start();
     }
 
     private void RunStaLoop()
@@ -30,66 +30,55 @@ public sealed class StaTaskRunner : IDisposable
         // Register OLE message filter on this STA thread
         using var filter = OleMessageFilter.Register();
 
-        foreach (var action in _queue.GetConsumingEnumerable())
+        // The worker owns queue disposal so every accepted action can finish.
+        using (_queue)
         {
-            try
+            foreach (var action in _queue.GetConsumingEnumerable())
             {
                 action();
-            }
-            catch (Exception ex)
-            {
-                // Unhandled exceptions inside action are forwarded through TaskCompletionSource
-                Console.Error.WriteLine($"[STA Loop Error] {ex}");
             }
         }
     }
 
     public Task<T> RunAsync<T>(Func<T> func)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        _queue.Add(() =>
+        lock (_gate)
         {
-            try
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _queue.Add(() =>
             {
-                tcs.SetResult(func());
-            }
-            catch (Exception ex)
-            {
-                tcs.SetException(ex);
-            }
-        });
+                try
+                {
+                    tcs.SetResult(func());
+                }
+                catch (Exception ex)
+                {
+                    tcs.SetException(ex);
+                }
+            });
+        }
         return tcs.Task;
     }
 
     public Task RunAsync(Action action)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _queue.Add(() =>
+        return RunAsync<object?>(() =>
         {
-            try
-            {
-                action();
-                tcs.SetResult();
-            }
-            catch (Exception ex)
-            {
-                tcs.SetException(ex);
-            }
+            action();
+            return null;
         });
-        return tcs.Task;
     }
 
     public void Dispose()
     {
-        if (!_disposed)
+        lock (_gate)
         {
-            _disposed = true;
-            _queue.CompleteAdding();
-            _queue.Dispose();
+            if (!_disposed)
+            {
+                _disposed = true;
+                _queue.CompleteAdding();
+            }
         }
     }
 }

@@ -12,6 +12,7 @@ namespace TcMcpServer.Services;
 
 public class TwinCatPlcCodeService : ITwinCatPlcCodeService
 {
+    private readonly SemaphoreSlim _editLock = new(1, 1);
     private readonly ILogger<TwinCatPlcCodeService> _logger;
 
     public TwinCatPlcCodeService(ILogger<TwinCatPlcCodeService> logger)
@@ -29,27 +30,156 @@ public class TwinCatPlcCodeService : ITwinCatPlcCodeService
         if (Directory.Exists(path))
         {
             var files = Directory.GetFiles(path, "*.plcproj", SearchOption.AllDirectories);
-            if (files.Length > 0)
+            if (files.Length == 1) return Path.GetFullPath(files[0]);
+            if (files.Length > 1)
             {
-                return Path.GetFullPath(files[0]);
+                throw new InvalidOperationException($"Multiple .plcproj files were found under '{path}'. Specify the project file explicitly.");
             }
         }
 
         throw new FileNotFoundException($"Could not find a .plcproj file at or under: {path}");
     }
 
+
+    private static IEnumerable<(XElement Entry, string Path)> GetSourceEntries(XDocument project, string projectFile)
+    {
+        XNamespace ns = project.Root!.Name.Namespace;
+        string directory = Path.GetDirectoryName(projectFile)!;
+        foreach (var entry in project.Root.Elements(ns + "ItemGroup").Elements(ns + "Compile"))
+        {
+            string? include = (string?)entry.Attribute("Include");
+            if (string.IsNullOrWhiteSpace(include)) continue;
+            string extension = Path.GetExtension(include).ToLowerInvariant();
+            if (extension is ".tcpou" or ".tcgvl" or ".tcdut" or ".tcio")
+            {
+                yield return (entry, Path.GetFullPath(include.Replace('\\', Path.DirectorySeparatorChar), directory));
+            }
+        }
+    }
+
+    private static string[] FindSourceFiles(string projectFile, string name, params string[] extensions)
+    {
+        var paths = GetSourceEntries(XDocument.Load(projectFile), projectFile)
+            .Select(item => item.Path)
+            .Where(path => string.Equals(Path.GetFileNameWithoutExtension(path), name, StringComparison.OrdinalIgnoreCase) &&
+                (extensions.Length == 0 || extensions.Contains(Path.GetExtension(path), StringComparer.OrdinalIgnoreCase)))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        if (paths.Length > 1)
+        {
+            throw new InvalidOperationException($"Multiple source files named '{name}' are included in '{projectFile}'.");
+        }
+        return paths;
+    }
+
+    private static string GetNewSourcePath(string projectFile, string name, string folder, string extension)
+    {
+        if (!Regex.IsMatch(name, @"\A[A-Za-z_][A-Za-z0-9_]*\z"))
+            throw new ArgumentException("The PLC item name must be an IEC identifier.", nameof(name));
+
+        string directory = Path.GetDirectoryName(projectFile)!;
+        string path = Path.GetFullPath(Path.Combine(folder, name + extension), directory);
+        if (!IsProjectLocalSource(projectFile, path))
+            throw new ArgumentException("The source folder must be within the PLC project directory.", nameof(folder));
+
+        return path;
+    }
+
+    private static bool IsProjectLocalSource(string projectFile, string sourcePath)
+    {
+        string projectDirectory = Path.GetDirectoryName(projectFile)!;
+        string relativePath = Path.GetRelativePath(projectDirectory, sourcePath);
+        if (Path.IsPathRooted(relativePath) || relativePath.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            return false;
+
+        // A junction or symlink can point at a source shared by another project.
+        string directory = projectDirectory;
+        foreach (var component in relativePath.Split(Path.DirectorySeparatorChar).SkipLast(1))
+        {
+            directory = Path.Combine(directory, component);
+            if (Directory.Exists(directory) && (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0)
+                return false;
+        }
+
+        return !File.Exists(sourcePath) || (File.GetAttributes(sourcePath) & FileAttributes.ReparsePoint) == 0;
+    }
+
+    private static async Task SaveXmlAsync(XDocument document, string path, CancellationToken ct, bool overwrite = true)
+    {
+        string pendingPath = Path.Combine(Path.GetDirectoryName(path)!, $".{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await using (var stream = new FileStream(pendingPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, useAsync: true))
+            {
+                await document.SaveAsync(stream, SaveOptions.None, ct);
+            }
+            ct.ThrowIfCancellationRequested();
+            File.Move(pendingPath, path, overwrite);
+        }
+        finally
+        {
+            File.Delete(pendingPath);
+        }
+    }
+
+    private static void SetDeclaration(XElement item, string declaration)
+    {
+        var element = item.Element("Declaration");
+        if (element == null)
+        {
+            item.AddFirst(new XElement("Declaration", new XCData(declaration)));
+        }
+        else
+        {
+            element.ReplaceNodes(new XCData(declaration));
+        }
+    }
+
+    private static string EscapeCData(string value) => value.Replace("]]>", "]]]]><![CDATA[>");
+
+    private static async Task AddSourceAsync(string projectFile, string fullPath, string xmlContent, CancellationToken ct)
+    {
+        var source = XDocument.Parse(xmlContent);
+        var project = XDocument.Load(projectFile);
+        string name = Path.GetFileNameWithoutExtension(fullPath);
+        if (GetSourceEntries(project, projectFile).Any(item =>
+            string.Equals(Path.GetFileNameWithoutExtension(item.Path), name, StringComparison.OrdinalIgnoreCase)))
+        {
+            throw new InvalidOperationException($"Source '{name}' is already included in '{projectFile}'.");
+        }
+
+        XNamespace ns = project.Root!.Name.Namespace;
+        var itemGroup = project.Root.Elements(ns + "ItemGroup")
+            .FirstOrDefault(group => group.Attribute("Condition") == null && group.Elements(ns + "Compile").Any());
+        if (itemGroup == null)
+        {
+            itemGroup = new XElement(ns + "ItemGroup");
+            project.Root.Add(itemGroup);
+        }
+        string include = Path.GetRelativePath(Path.GetDirectoryName(projectFile)!, fullPath).Replace('/', '\\');
+        itemGroup.Add(new XElement(ns + "Compile", new XAttribute("Include", include), new XElement(ns + "SubType", "Code")));
+
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        await SaveXmlAsync(source, fullPath, ct, overwrite: false);
+        try
+        {
+            await SaveXmlAsync(project, projectFile, ct);
+        }
+        catch
+        {
+            File.Delete(fullPath);
+            throw;
+        }
+    }
+
     public async Task<PlcItemResult> AddPouAsync(string plcProjPath, string name, string declaration, string implementation, string? innerXml = null, string folder = "POUs", CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
-            string targetDir = Path.Combine(projDir, folder);
-            Directory.CreateDirectory(targetDir);
-
-            string fileName = $"{name}.TcPOU";
-            string relativePath = Path.Combine(folder, fileName).Replace('/', '\\');
-            string fullPath = Path.Combine(targetDir, fileName);
+            string fullPath = GetNewSourcePath(projFile, name, folder, ".TcPOU");
 
             string idStr = "{" + Guid.NewGuid().ToString("D") + "}";
 
@@ -58,17 +188,16 @@ $"""
 <?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <POU Name="{name}" Id="{idStr}" SpecialFunc="None">
-    <Declaration><![CDATA[{declaration}]]></Declaration>
+    <Declaration><![CDATA[{EscapeCData(declaration)}]]></Declaration>
     <Implementation>
-      <ST><![CDATA[{implementation}]]></ST>
+      <ST><![CDATA[{EscapeCData(implementation)}]]></ST>
     </Implementation>
     {innerXml ?? ""}
   </POU>
 </TcPlcObject>
 """;
 
-            await File.WriteAllTextAsync(fullPath, xmlContent, ct);
-            EnsureProjectIncludesFile(projFile, relativePath);
+            await AddSourceAsync(projFile, fullPath, xmlContent, ct);
 
             return new PlcItemResult(true, name, "POU", fullPath);
         }
@@ -77,20 +206,19 @@ $"""
             _logger.LogError(ex, "Failed to add POU {Name}", name);
             return new PlcItemResult(false, name, "POU", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
 
     public async Task<PlcItemResult> AddInterfaceAsync(string plcProjPath, string name, string declaration, string? innerXml = null, string folder = "ITFs", CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
-            string targetDir = Path.Combine(projDir, folder);
-            Directory.CreateDirectory(targetDir);
-
-            string fileName = $"{name}.TcIO";
-            string relativePath = Path.Combine(folder, fileName).Replace('/', '\\');
-            string fullPath = Path.Combine(targetDir, fileName);
+            string fullPath = GetNewSourcePath(projFile, name, folder, ".TcIO");
 
             string idStr = "{" + Guid.NewGuid().ToString("D") + "}";
 
@@ -99,14 +227,13 @@ $"""
 <?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <Itf Name="{name}" Id="{idStr}">
-    <Declaration><![CDATA[{declaration}]]></Declaration>
+    <Declaration><![CDATA[{EscapeCData(declaration)}]]></Declaration>
     {innerXml ?? ""}
   </Itf>
 </TcPlcObject>
 """;
 
-            await File.WriteAllTextAsync(fullPath, xmlContent, ct);
-            EnsureProjectIncludesFile(projFile, relativePath);
+            await AddSourceAsync(projFile, fullPath, xmlContent, ct);
 
             return new PlcItemResult(true, name, "Interface", fullPath);
         }
@@ -115,20 +242,19 @@ $"""
             _logger.LogError(ex, "Failed to add Interface {Name}", name);
             return new PlcItemResult(false, name, "Interface", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
 
     public async Task<PlcItemResult> AddGvlAsync(string plcProjPath, string name, string declaration, string folder = "GVLs", CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
-            string targetDir = Path.Combine(projDir, folder);
-            Directory.CreateDirectory(targetDir);
-
-            string fileName = $"{name}.TcGVL";
-            string relativePath = Path.Combine(folder, fileName).Replace('/', '\\');
-            string fullPath = Path.Combine(targetDir, fileName);
+            string fullPath = GetNewSourcePath(projFile, name, folder, ".TcGVL");
 
             string idStr = "{" + Guid.NewGuid().ToString("D") + "}";
 
@@ -137,13 +263,12 @@ $"""
 <?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <GVL Name="{name}" Id="{idStr}">
-    <Declaration><![CDATA[{declaration}]]></Declaration>
+    <Declaration><![CDATA[{EscapeCData(declaration)}]]></Declaration>
   </GVL>
 </TcPlcObject>
 """;
 
-            await File.WriteAllTextAsync(fullPath, xmlContent, ct);
-            EnsureProjectIncludesFile(projFile, relativePath);
+            await AddSourceAsync(projFile, fullPath, xmlContent, ct);
 
             return new PlcItemResult(true, name, "GVL", fullPath);
         }
@@ -152,20 +277,19 @@ $"""
             _logger.LogError(ex, "Failed to add GVL {Name}", name);
             return new PlcItemResult(false, name, "GVL", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
 
     public async Task<PlcItemResult> AddDutAsync(string plcProjPath, string name, string declaration, string folder = "DUTs", CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
-            string targetDir = Path.Combine(projDir, folder);
-            Directory.CreateDirectory(targetDir);
-
-            string fileName = $"{name}.TcDUT";
-            string relativePath = Path.Combine(folder, fileName).Replace('/', '\\');
-            string fullPath = Path.Combine(targetDir, fileName);
+            string fullPath = GetNewSourcePath(projFile, name, folder, ".TcDUT");
 
             string idStr = "{" + Guid.NewGuid().ToString("D") + "}";
 
@@ -174,13 +298,12 @@ $"""
 <?xml version="1.0" encoding="utf-8"?>
 <TcPlcObject Version="1.1.0.1">
   <DUT Name="{name}" Id="{idStr}">
-    <Declaration><![CDATA[{declaration}]]></Declaration>
+    <Declaration><![CDATA[{EscapeCData(declaration)}]]></Declaration>
   </DUT>
 </TcPlcObject>
 """;
 
-            await File.WriteAllTextAsync(fullPath, xmlContent, ct);
-            EnsureProjectIncludesFile(projFile, relativePath);
+            await AddSourceAsync(projFile, fullPath, xmlContent, ct);
 
             return new PlcItemResult(true, name, "DUT", fullPath);
         }
@@ -189,36 +312,68 @@ $"""
             _logger.LogError(ex, "Failed to add DUT {Name}", name);
             return new PlcItemResult(false, name, "DUT", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
+
+    public Task<PlcListItemsResult> ListItemsAsync(string plcProjPath, CancellationToken ct = default)
+    {
+        string projectFile = plcProjPath;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            projectFile = ResolvePlcProj(plcProjPath);
+            string projectDirectory = Path.GetDirectoryName(projectFile)!;
+            var items = GetSourceEntries(XDocument.Load(projectFile), projectFile)
+                .Select(entry => entry.Path)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Select(path => new PlcProjectItem(
+                    Path.GetFileNameWithoutExtension(path),
+                    GetItemType(path),
+                    Path.GetRelativePath(projectDirectory, path)))
+                .OrderBy(item => item.RelativePath, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+            return Task.FromResult(new PlcListItemsResult(true, projectFile, items));
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Error listing PLC items in {Project}", projectFile);
+            return Task.FromResult(new PlcListItemsResult(false, projectFile, [], ex.Message));
+        }
+    }
+
+    private static string GetItemType(string sourcePath) => Path.GetExtension(sourcePath).ToUpperInvariant() switch
+    {
+        ".TCPOU" => "POU",
+        ".TCGVL" => "GVL",
+        ".TCDUT" => "DUT",
+        ".TCIO" => "Interface",
+        _ => "Unknown"
+    };
 
     public async Task<PlcSourceContent> ReadSourceAsync(string plcProjPath, string name, CancellationToken ct = default)
     {
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
 
-            string[] candidates = Directory.GetFiles(projDir, $"{name}.Tc*", SearchOption.AllDirectories);
+            string[] candidates = FindSourceFiles(projFile, name);
             if (candidates.Length == 0)
             {
-                return new PlcSourceContent(false, name, "Unknown", null, null, $"Source file for '{name}' not found under {projDir}");
+                return new PlcSourceContent(false, name, "Unknown", null, null, $"Source file for '{name}' is not included in '{projFile}'.");
             }
 
             string filePath = candidates[0];
-            string ext = Path.GetExtension(filePath).ToUpperInvariant();
-            string itemType = ext switch
-            {
-                ".TCPOU" => "POU",
-                ".TCGVL" => "GVL",
-                ".TCDUT" => "DUT",
-                _ => "Unknown"
-            };
+            string itemType = GetItemType(filePath);
 
             string xmlText = await File.ReadAllTextAsync(filePath, ct);
             var doc = XDocument.Parse(xmlText);
 
-            string? decl = doc.Descendants("Declaration").FirstOrDefault()?.Value?.Trim();
-            string? impl = doc.Descendants("Implementation").Descendants("ST").FirstOrDefault()?.Value?.Trim();
+            var item = doc.Root?.Elements().FirstOrDefault() ?? throw new InvalidDataException("Invalid PLC source file structure.");
+            string? decl = item.Element("Declaration")?.Value.Trim();
+            string? impl = item.Element("Implementation")?.Element("ST")?.Value.Trim();
 
             return new PlcSourceContent(true, name, itemType, decl, impl);
         }
@@ -231,12 +386,12 @@ $"""
 
     public async Task<PlcItemResult> UpdatePouAsync(string plcProjPath, string name, string declaration, string implementation, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
 
-            string[] candidates = Directory.GetFiles(projDir, $"{name}.TcPOU", SearchOption.AllDirectories);
+            string[] candidates = FindSourceFiles(projFile, name, ".TcPOU");
             if (candidates.Length == 0)
             {
                 return new PlcItemResult(false, name, "POU", null, $"POU file '{name}.TcPOU' not found.");
@@ -246,35 +401,37 @@ $"""
             string xmlText = await File.ReadAllTextAsync(filePath, ct);
             var doc = XDocument.Parse(xmlText);
 
-            var declElem = doc.Descendants("Declaration").FirstOrDefault();
+            var pou = doc.Root?.Element("POU") ?? throw new InvalidDataException("Invalid TcPOU file structure.");
+            var declElem = pou.Element("Declaration");
             if (declElem != null)
             {
                 declElem.ReplaceNodes(new XCData(declaration));
             }
             else
             {
-                var pou = doc.Descendants("POU").FirstOrDefault() ?? doc.Root;
-                pou?.AddFirst(new XElement("Declaration", new XCData(declaration)));
+                pou.AddFirst(new XElement("Declaration", new XCData(declaration)));
             }
 
-            var stElem = doc.Descendants("Implementation").Descendants("ST").FirstOrDefault();
+            var implementationElement = pou.Element("Implementation");
+            var stElem = implementationElement?.Element("ST");
+            if (stElem == null && implementationElement?.HasElements == true)
+                throw new InvalidOperationException("The POU implementation uses a language other than Structured Text.");
             if (stElem != null)
             {
                 stElem.ReplaceNodes(new XCData(implementation));
             }
             else
             {
-                var implElem = doc.Descendants("Implementation").FirstOrDefault();
+                var implElem = implementationElement;
                 if (implElem == null)
                 {
                     implElem = new XElement("Implementation");
-                    var pou = doc.Descendants("POU").FirstOrDefault() ?? doc.Root;
-                    pou?.Add(implElem);
+                    pou.Add(implElem);
                 }
                 implElem.Add(new XElement("ST", new XCData(implementation)));
             }
 
-            doc.Save(filePath);
+            await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, name, "POU", filePath);
         }
         catch (Exception ex)
@@ -282,25 +439,29 @@ $"""
             _logger.LogError(ex, "Error updating POU {Name}", name);
             return new PlcItemResult(false, name, "POU", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
 
     public async Task<PlcItemResult> UpdateDutAsync(string plcProjPath, string name, string declaration, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
-            string[] candidates = Directory.GetFiles(projDir, $"{name}.TcDUT", SearchOption.AllDirectories);
+            string[] candidates = FindSourceFiles(projFile, name, ".TcDUT");
             if (candidates.Length == 0) return new PlcItemResult(false, name, "DUT", null, $"DUT '{name}.TcDUT' not found.");
 
             string filePath = candidates[0];
             string xmlText = await File.ReadAllTextAsync(filePath, ct);
             var doc = XDocument.Parse(xmlText);
 
-            var decl = doc.Descendants("Declaration").FirstOrDefault();
-            if (decl != null) decl.ReplaceNodes(new XCData(declaration));
+            var item = doc.Root?.Element("DUT") ?? throw new InvalidDataException("Invalid DUT file structure.");
+            SetDeclaration(item, declaration);
 
-            doc.Save(filePath);
+            await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, name, "DUT", filePath);
         }
         catch (Exception ex)
@@ -308,25 +469,29 @@ $"""
             _logger.LogError(ex, "Error updating DUT {Name}", name);
             return new PlcItemResult(false, name, "DUT", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
 
     public async Task<PlcItemResult> UpdateGvlAsync(string plcProjPath, string name, string declaration, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
-            string[] candidates = Directory.GetFiles(projDir, $"{name}.TcGVL", SearchOption.AllDirectories);
+            string[] candidates = FindSourceFiles(projFile, name, ".TcGVL");
             if (candidates.Length == 0) return new PlcItemResult(false, name, "GVL", null, $"GVL '{name}.TcGVL' not found.");
 
             string filePath = candidates[0];
             string xmlText = await File.ReadAllTextAsync(filePath, ct);
             var doc = XDocument.Parse(xmlText);
 
-            var decl = doc.Descendants("Declaration").FirstOrDefault();
-            if (decl != null) decl.ReplaceNodes(new XCData(declaration));
+            var item = doc.Root?.Element("GVL") ?? throw new InvalidDataException("Invalid GVL file structure.");
+            SetDeclaration(item, declaration);
 
-            doc.Save(filePath);
+            await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, name, "GVL", filePath);
         }
         catch (Exception ex)
@@ -334,25 +499,28 @@ $"""
             _logger.LogError(ex, "Error updating GVL {Name}", name);
             return new PlcItemResult(false, name, "GVL", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
 
     public async Task<PlcItemResult> UpdateInterfaceAsync(string plcProjPath, string name, string declaration, string? innerXml = null, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
-            string[] candidates = Directory.GetFiles(projDir, $"{name}.TcIO", SearchOption.AllDirectories);
+            string[] candidates = FindSourceFiles(projFile, name, ".TcIO");
             if (candidates.Length == 0) return new PlcItemResult(false, name, "Interface", null, $"Interface '{name}.TcIO' not found.");
 
             string filePath = candidates[0];
             string xmlText = await File.ReadAllTextAsync(filePath, ct);
             var doc = XDocument.Parse(xmlText);
-            var itf = doc.Descendants("Itf").FirstOrDefault();
+            var itf = doc.Root?.Element("Itf");
             if (itf == null) return new PlcItemResult(false, name, "Interface", null, "Invalid TcIO file structure.");
 
-            var decl = itf.Element("Declaration");
-            if (decl != null) decl.ReplaceNodes(new XCData(declaration));
+            SetDeclaration(itf, declaration);
 
             if (!string.IsNullOrWhiteSpace(innerXml))
             {
@@ -365,13 +533,17 @@ $"""
                 }
             }
 
-            doc.Save(filePath);
+            await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, name, "Interface", filePath);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating Interface {Name}", name);
             return new PlcItemResult(false, name, "Interface", null, ex.Message);
+        }
+        finally
+        {
+            _editLock.Release();
         }
     }
 
@@ -454,11 +626,11 @@ $"""
 
     public async Task<PlcItemResult> SetMethodAsync(string plcProjPath, string pouName, string methodName, string declaration, string implementation, string? accessModifier = null, string? folder = null, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
-            string[] candidates = Directory.GetFiles(projDir, $"{pouName}.TcPOU", SearchOption.AllDirectories);
+            string[] candidates = FindSourceFiles(projFile, pouName, ".TcPOU");
             if (candidates.Length == 0) return new PlcItemResult(false, methodName, "Method", null, $"POU '{pouName}.TcPOU' not found.");
 
             string filePath = candidates[0];
@@ -506,7 +678,7 @@ $"""
                 pou.Add(newMethod);
             }
 
-            doc.Save(filePath);
+            await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, methodName, "Method", filePath);
         }
         catch (Exception ex)
@@ -514,17 +686,19 @@ $"""
             _logger.LogError(ex, "Error setting Method {Name} in POU {Pou}", methodName, pouName);
             return new PlcItemResult(false, methodName, "Method", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
 
     public async Task<PlcItemResult> SetPropertyAsync(string plcProjPath, string ownerName, string propertyName, string propertyType, string? getImplementation = null, string? setImplementation = null, string? accessModifier = null, string? folder = null, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
-            string[] candidates = Directory.GetFiles(projDir, $"{ownerName}.Tc*", SearchOption.AllDirectories)
-                .Where(f => f.EndsWith(".TcPOU", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".TcIO", StringComparison.OrdinalIgnoreCase))
-                .ToArray();
+            string[] candidates = FindSourceFiles(projFile, ownerName, ".TcPOU", ".TcIO");
 
             if (candidates.Length == 0) return new PlcItemResult(false, propertyName, "Property", null, $"Owner '{ownerName}' (.TcPOU or .TcIO) not found.");
 
@@ -541,69 +715,22 @@ $"""
             var propElem = owner.Elements("Property")
                 .FirstOrDefault(p => string.Equals((string?)p.Attribute("Name"), propertyName, StringComparison.OrdinalIgnoreCase));
 
-            if (propElem != null)
+            bool isNew = propElem == null;
+            if (propElem == null)
             {
-                propElem.Element("Declaration")?.ReplaceNodes(new XCData(propDecl));
-                if (getImplementation != null)
-                {
-                    var st = propElem.Element("Get")?.Descendants("ST").FirstOrDefault();
-                    if (st != null) st.ReplaceNodes(new XCData(getImplementation));
-                }
-                if (setImplementation != null)
-                {
-                    var st = propElem.Element("Set")?.Descendants("ST").FirstOrDefault();
-                    if (st != null) st.ReplaceNodes(new XCData(setImplementation));
-                }
-                if (folder != null) ApplyItemFolder(propElem, owner, folder);
-            }
-            else
-            {
-                string idStr = "{" + Guid.NewGuid().ToString("D") + "}";
-                var newProp = new XElement("Property",
-                    new XAttribute("Name", propertyName),
-                    new XAttribute("Id", idStr),
-                    new XElement("Declaration", new XCData(propDecl))
-                );
-
-                if (getImplementation != null || isInterface)
-                {
-                    string getId = "{" + Guid.NewGuid().ToString("D") + "}";
-                    var getElem = new XElement("Get",
-                        new XAttribute("Name", "Get"),
-                        new XAttribute("Id", getId),
-                        new XElement("Declaration", new XCData(isInterface ? "" : "VAR\nEND_VAR"))
-                    );
-                    if (!isInterface && getImplementation != null)
-                    {
-                        getElem.Add(new XElement("Implementation", new XElement("ST", new XCData(getImplementation))));
-                    }
-                    newProp.Add(getElem);
-                }
-
-                if (setImplementation != null || isInterface)
-                {
-                    string setId = "{" + Guid.NewGuid().ToString("D") + "}";
-                    var setElem = new XElement("Set",
-                        new XAttribute("Name", "Set"),
-                        new XAttribute("Id", setId),
-                        new XElement("Declaration", new XCData(isInterface ? "" : "VAR\nEND_VAR"))
-                    );
-                    if (!isInterface && setImplementation != null)
-                    {
-                        setElem.Add(new XElement("Implementation", new XElement("ST", new XCData(setImplementation))));
-                    }
-                    newProp.Add(setElem);
-                }
-
-                if (!string.IsNullOrWhiteSpace(folder))
-                {
-                    ApplyItemFolder(newProp, owner, folder);
-                }
-
-                owner.Add(newProp);
+                propElem = new XElement("Property", new XAttribute("Name", propertyName),
+                    new XAttribute("Id", $"{{{Guid.NewGuid():D}}}"));
+                owner.Add(propElem);
             }
 
-            doc.Save(filePath);
+            SetDeclaration(propElem, propDecl);
+            if (!isInterface || isNew || getImplementation != null)
+                SetPropertyAccessor(propElem, "Get", getImplementation, isInterface);
+            if (!isInterface || isNew || setImplementation != null)
+                SetPropertyAccessor(propElem, "Set", setImplementation, isInterface);
+            if (folder != null) ApplyItemFolder(propElem, owner, folder);
+
+            await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, propertyName, "Property", filePath);
         }
         catch (Exception ex)
@@ -611,17 +738,55 @@ $"""
             _logger.LogError(ex, "Error setting Property {Name} in {Owner}", propertyName, ownerName);
             return new PlcItemResult(false, propertyName, "Property", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
+    }
+
+    private static void SetPropertyAccessor(XElement property, string name, string? implementation, bool isInterface)
+    {
+        if (implementation == null && !isInterface) return;
+
+        var accessor = property.Element(name);
+        if (accessor == null)
+        {
+            accessor = new XElement(name, new XAttribute("Name", name),
+                new XAttribute("Id", $"{{{Guid.NewGuid():D}}}"),
+                new XElement("Declaration", new XCData(isInterface ? "" : "VAR\nEND_VAR")));
+            property.Add(accessor);
+        }
+        if (isInterface) return;
+
+        var implementationElement = accessor.Element("Implementation");
+        if (implementationElement == null)
+        {
+            accessor.Add(new XElement("Implementation", new XElement("ST", new XCData(implementation!))));
+            return;
+        }
+
+        var st = implementationElement.Element("ST");
+        if (st != null)
+        {
+            st.ReplaceNodes(new XCData(implementation!));
+        }
+        else if (implementationElement.HasElements)
+        {
+            throw new InvalidOperationException($"The property {name} accessor uses a language other than Structured Text.");
+        }
+        else
+        {
+            implementationElement.Add(new XElement("ST", new XCData(implementation!)));
+        }
     }
 
     public async Task<PlcItemResult> AddPouFolderAsync(string plcProjPath, string pouName, string folderName, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
-            string[] candidates = Directory.GetFiles(projDir, $"{pouName}.Tc*", SearchOption.AllDirectories)
-                .Where(f => f.EndsWith(".TcPOU", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".TcIO", StringComparison.OrdinalIgnoreCase))
-                .ToArray();
+            string[] candidates = FindSourceFiles(projFile, pouName, ".TcPOU", ".TcIO");
 
             if (candidates.Length == 0) return new PlcItemResult(false, folderName, "Folder", null, $"POU or Interface '{pouName}' not found.");
 
@@ -634,7 +799,7 @@ $"""
 
             EnsureOwnerFolder(owner, folderName);
 
-            doc.Save(filePath);
+            await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, folderName, "Folder", filePath);
         }
         catch (Exception ex)
@@ -642,17 +807,19 @@ $"""
             _logger.LogError(ex, "Error adding folder {Folder} in POU {Pou}", folderName, pouName);
             return new PlcItemResult(false, folderName, "Folder", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
 
     public async Task<PlcItemResult> SetPouItemFolderAsync(string plcProjPath, string pouName, string itemName, string? folder = null, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projDir = Path.GetDirectoryName(projFile)!;
-            string[] candidates = Directory.GetFiles(projDir, $"{pouName}.Tc*", SearchOption.AllDirectories)
-                .Where(f => f.EndsWith(".TcPOU", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".TcIO", StringComparison.OrdinalIgnoreCase))
-                .ToArray();
+            string[] candidates = FindSourceFiles(projFile, pouName, ".TcPOU", ".TcIO");
 
             if (candidates.Length == 0) return new PlcItemResult(false, itemName, "Item", null, $"POU or Interface '{pouName}' not found.");
 
@@ -674,7 +841,7 @@ $"""
 
             ApplyItemFolder(itemElem, owner, folder);
 
-            doc.Save(filePath);
+            await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, itemName, itemElem.Name.LocalName, filePath);
         }
         catch (Exception ex)
@@ -682,23 +849,20 @@ $"""
             _logger.LogError(ex, "Error setting folder for item {Item} in POU {Pou}", itemName, pouName);
             return new PlcItemResult(false, itemName, "Item", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
 
     public async Task<PlcItemResult> DeletePouFolderAsync(string plcProjPath, string pouName, string folderName, bool recursive = false, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projectDir = Path.GetDirectoryName(projFile)!;
 
-            string? filePath = null;
-            var pouFiles = Directory.GetFiles(projectDir, $"{pouName}.TcPOU", SearchOption.AllDirectories);
-            if (pouFiles.Length > 0) filePath = pouFiles[0];
-            else
-            {
-                var ioFiles = Directory.GetFiles(projectDir, $"{pouName}.TcIO", SearchOption.AllDirectories);
-                if (ioFiles.Length > 0) filePath = ioFiles[0];
-            }
+            string? filePath = FindSourceFiles(projFile, pouName, ".TcPOU", ".TcIO").SingleOrDefault();
 
             if (filePath == null)
                 return new PlcItemResult(false, folderName, "Folder", null, $"Owner POU/Interface '{pouName}' not found.");
@@ -748,13 +912,17 @@ $"""
 
             targetFolder.Remove();
 
-            doc.Save(filePath);
+            await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, folderName, "Folder", filePath);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to delete folder {Folder} from {Pou}", folderName, pouName);
             return new PlcItemResult(false, folderName, "Folder", null, ex.Message);
+        }
+        finally
+        {
+            _editLock.Release();
         }
     }
 
@@ -782,6 +950,7 @@ $"""
 
     public async Task<PlcItemResult> AddLibraryAsync(string plcProjPath, string libraryName, string? defaultResolution = null, string? @namespace = null, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
@@ -815,8 +984,7 @@ $"""
             );
 
             itemGroup.Add(newRef);
-            await using var stream = File.Create(projFile);
-            await doc.SaveAsync(stream, SaveOptions.None, ct);
+            await SaveXmlAsync(doc, projFile, ct);
 
             return new PlcItemResult(true, libraryName, "Library", projFile);
         }
@@ -825,10 +993,15 @@ $"""
             _logger.LogError(ex, "Failed to add library {Name}", libraryName);
             return new PlcItemResult(false, libraryName, "Library", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
 
     public async Task<PlcItemResult> RemoveLibraryAsync(string plcProjPath, string libraryName, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
@@ -844,8 +1017,7 @@ $"""
             }
 
             target.Remove();
-            await using var stream = File.Create(projFile);
-            await doc.SaveAsync(stream, SaveOptions.None, ct);
+            await SaveXmlAsync(doc, projFile, ct);
 
             return new PlcItemResult(true, libraryName, "Library", projFile);
         }
@@ -854,84 +1026,70 @@ $"""
             _logger.LogError(ex, "Failed to remove library {Name}", libraryName);
             return new PlcItemResult(false, libraryName, "Library", null, ex.Message);
         }
-    }
-
-    private static void EnsureProjectIncludesFile(string projFilePath, string relativeIncludePath)
-    {
-        var doc = XDocument.Load(projFilePath);
-        XNamespace ns = doc.Root?.GetDefaultNamespace() ?? XNamespace.None;
-
-        bool alreadyIncluded = doc.Descendants(ns + "Compile")
-            .Any(c => string.Equals((string?)c.Attribute("Include"), relativeIncludePath, StringComparison.OrdinalIgnoreCase));
-
-        if (alreadyIncluded) return;
-
-        var compileItemGroup = doc.Descendants(ns + "ItemGroup")
-            .FirstOrDefault(g => g.Elements(ns + "Compile").Any());
-
-        if (compileItemGroup == null)
+        finally
         {
-            compileItemGroup = new XElement(ns + "ItemGroup");
-            doc.Root?.Add(compileItemGroup);
+            _editLock.Release();
         }
-
-        var newCompile = new XElement(ns + "Compile",
-            new XAttribute("Include", relativeIncludePath),
-            new XElement(ns + "SubType", "Code")
-        );
-
-        compileItemGroup.Add(newCompile);
-        doc.Save(projFilePath);
     }
 
     public async Task<PlcItemResult> DeleteItemAsync(string plcProjPath, string itemName, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
-            await Task.Yield();
             string projFile = ResolvePlcProj(plcProjPath);
-            string projectDir = Path.GetDirectoryName(projFile)!;
-
-            string[] candidateExtensions = [".TcPOU", ".TcDUT", ".TcGVL", ".TcIO"];
-            string? foundFile = null;
-            string itemType = "Item";
-
-            foreach (var ext in candidateExtensions)
-            {
-                var files = Directory.GetFiles(projectDir, $"{itemName}{ext}", SearchOption.AllDirectories);
-                if (files.Length > 0)
-                {
-                    foundFile = files[0];
-                    itemType = ext.Substring(3);
-                    break;
-                }
-            }
-
+            var project = XDocument.Load(projFile);
+            string? foundFile = FindSourceFiles(projFile, itemName).SingleOrDefault();
             if (foundFile == null)
             {
-                return new PlcItemResult(false, itemName, itemType, null, $"Item '{itemName}' (.TcPOU/.TcDUT/.TcGVL/.TcIO) not found in project.");
+                return new PlcItemResult(false, itemName, "Item", null, $"Item '{itemName}' is not included in the project.");
             }
 
-            File.Delete(foundFile);
-            RemoveProjectIncludeFile(projFile, foundFile);
+            var entries = GetSourceEntries(project, projFile)
+                .Where(item => string.Equals(item.Path, foundFile, StringComparison.OrdinalIgnoreCase))
+                .Select(item => item.Entry)
+                .ToArray();
+            string? pendingDelete = null;
+            bool isLinked = entries.Any(entry => entry.Element(entry.Name.Namespace + "Link") != null);
+            if (!isLinked && IsProjectLocalSource(projFile, foundFile) && File.Exists(foundFile))
+            {
+                pendingDelete = foundFile + $".{Guid.NewGuid():N}.tmp";
+                File.Move(foundFile, pendingDelete);
+            }
 
-            return new PlcItemResult(true, itemName, itemType, foundFile);
+            try
+            {
+                entries.Remove();
+                await SaveXmlAsync(project, projFile, ct);
+            }
+            catch
+            {
+                if (pendingDelete != null) File.Move(pendingDelete, foundFile);
+                throw;
+            }
+
+            if (pendingDelete != null) File.Delete(pendingDelete);
+            return new PlcItemResult(true, itemName, GetItemType(foundFile), foundFile);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Failed to delete item {Name}", itemName);
             return new PlcItemResult(false, itemName, "Item", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
 
     public async Task<PlcItemResult> DeleteMethodAsync(string plcProjPath, string pouName, string methodName, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projectDir = Path.GetDirectoryName(projFile)!;
 
-            var files = Directory.GetFiles(projectDir, $"{pouName}.TcPOU", SearchOption.AllDirectories);
+            var files = FindSourceFiles(projFile, pouName, ".TcPOU");
             if (files.Length == 0)
             {
                 return new PlcItemResult(false, methodName, "Method", null, $"POU '{pouName}' not found.");
@@ -952,8 +1110,7 @@ $"""
             }
 
             target.Remove();
-            await using var stream = File.Create(filePath);
-            await doc.SaveAsync(stream, SaveOptions.None, ct);
+            await SaveXmlAsync(doc, filePath, ct);
 
             return new PlcItemResult(true, methodName, "Method", filePath);
         }
@@ -962,23 +1119,20 @@ $"""
             _logger.LogError(ex, "Failed to delete method {Method} from {Pou}", methodName, pouName);
             return new PlcItemResult(false, methodName, "Method", null, ex.Message);
         }
+        finally
+        {
+            _editLock.Release();
+        }
     }
 
     public async Task<PlcItemResult> DeletePropertyAsync(string plcProjPath, string ownerName, string propertyName, CancellationToken ct = default)
     {
+        await _editLock.WaitAsync(ct);
         try
         {
             string projFile = ResolvePlcProj(plcProjPath);
-            string projectDir = Path.GetDirectoryName(projFile)!;
 
-            string? filePath = null;
-            var pouFiles = Directory.GetFiles(projectDir, $"{ownerName}.TcPOU", SearchOption.AllDirectories);
-            if (pouFiles.Length > 0) filePath = pouFiles[0];
-            else
-            {
-                var ioFiles = Directory.GetFiles(projectDir, $"{ownerName}.TcIO", SearchOption.AllDirectories);
-                if (ioFiles.Length > 0) filePath = ioFiles[0];
-            }
+            string? filePath = FindSourceFiles(projFile, ownerName, ".TcPOU", ".TcIO").SingleOrDefault();
 
             if (filePath == null)
             {
@@ -999,8 +1153,7 @@ $"""
             }
 
             target.Remove();
-            await using var stream = File.Create(filePath);
-            await doc.SaveAsync(stream, SaveOptions.None, ct);
+            await SaveXmlAsync(doc, filePath, ct);
 
             return new PlcItemResult(true, propertyName, "Property", filePath);
         }
@@ -1009,33 +1162,10 @@ $"""
             _logger.LogError(ex, "Failed to delete property {Prop} from {Owner}", propertyName, ownerName);
             return new PlcItemResult(false, propertyName, "Property", null, ex.Message);
         }
-    }
-
-    private static void RemoveProjectIncludeFile(string projFilePath, string fullFilePath)
-    {
-        try
+        finally
         {
-            string projectDir = Path.GetDirectoryName(projFilePath)!;
-            string relativePath = Path.GetRelativePath(projectDir, fullFilePath).Replace('/', '\\');
-
-            var doc = XDocument.Load(projFilePath);
-            XNamespace ns = doc.Root?.GetDefaultNamespace() ?? XNamespace.None;
-
-            var target = doc.Descendants(ns + "Compile")
-                .FirstOrDefault(c => {
-                    string? inc = (string?)c.Attribute("Include");
-                    if (inc == null) return false;
-                    return string.Equals(inc, relativePath, StringComparison.OrdinalIgnoreCase) ||
-                           string.Equals(Path.GetFileName(inc), Path.GetFileName(fullFilePath), StringComparison.OrdinalIgnoreCase);
-                });
-
-            if (target != null)
-            {
-                target.Remove();
-                doc.Save(projFilePath);
-            }
+            _editLock.Release();
         }
-        catch { }
     }
 
     public Task<PlcLintResult> LintProjectAsync(string plcProjPath, CancellationToken ct = default)
@@ -1048,11 +1178,9 @@ $"""
             string projFile = ResolvePlcProj(plcProjPath);
             string projDir = Path.GetDirectoryName(projFile)!;
 
-            var plcFiles = Directory.EnumerateFiles(projDir, "*.*", SearchOption.AllDirectories)
-                .Where(f => {
-                    string ext = Path.GetExtension(f).ToLowerInvariant();
-                    return ext is ".tcpou" or ".tcgvl" or ".tcdut" or ".tcio";
-                })
+            var plcFiles = GetSourceEntries(XDocument.Load(projFile), projFile)
+                .Select(item => item.Path)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
 
             scannedCount = plcFiles.Count;
@@ -1119,7 +1247,7 @@ $"""
                         string line = declLines[i].Trim();
                         if (line.StartsWith("//") || line.StartsWith("(*")) continue;
 
-                        if (Regex.IsMatch(line, @"^\s*VAR(_INPUT|_OUTPUT|_IN_OUT|_GLOBAL|_TEMP|_STAT)?\b", RegexOptions.IgnoreCase) &&
+                        if (Regex.IsMatch(line, @"^\s*VAR(_INPUT|_OUTPUT|_IN_OUT|_GLOBAL|_TEMP|_STAT|_GENERIC)?\b", RegexOptions.IgnoreCase) &&
                             !Regex.IsMatch(line, @"\bEND_VAR\b", RegexOptions.IgnoreCase))
                         {
                             varOpenCount++;
@@ -1150,7 +1278,7 @@ $"""
                         string line = declLines[i].Trim();
                         if (line.StartsWith("//") || line.StartsWith("(*")) continue;
 
-                        if (Regex.IsMatch(line, @"^\s*VAR(_INPUT|_OUTPUT|_IN_OUT|_GLOBAL|_TEMP|_STAT)?\b", RegexOptions.IgnoreCase))
+                        if (Regex.IsMatch(line, @"^\s*VAR(_INPUT|_OUTPUT|_IN_OUT|_GLOBAL|_TEMP|_STAT|_GENERIC)?\b", RegexOptions.IgnoreCase))
                         {
                             insideVarBlock = true;
                             continue;
@@ -1265,11 +1393,9 @@ $"""
                 : Regex.Escape(identifier);
             var regex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-            var plcFiles = Directory.EnumerateFiles(projDir, "*.*", SearchOption.AllDirectories)
-                .Where(f => {
-                    string ext = Path.GetExtension(f).ToLowerInvariant();
-                    return ext is ".tcpou" or ".tcgvl" or ".tcdut" or ".tcio";
-                });
+            var plcFiles = GetSourceEntries(XDocument.Load(projFile), projFile)
+                .Select(item => item.Path)
+                .Distinct(StringComparer.OrdinalIgnoreCase);
 
             foreach (var file in plcFiles)
             {

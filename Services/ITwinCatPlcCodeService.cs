@@ -75,8 +75,18 @@ public record PlcDiffResult(
     string? ErrorMessage = null
 );
 
+public record PlcProjectItem(string Name, string ItemType, string RelativePath);
+
+public record PlcListItemsResult(
+    bool Success,
+    string PlcProjectPath,
+    System.Collections.Generic.IReadOnlyList<PlcProjectItem> Items,
+    string? ErrorMessage = null
+);
+
 public interface ITwinCatPlcCodeService
 {
+    Task<PlcListItemsResult> ListItemsAsync(string plcProjPath, CancellationToken ct = default);
     Task<PlcItemResult> AddPouAsync(string plcProjPath, string name, string declaration, string implementation, string? innerXml = null, string folder = "POUs", CancellationToken ct = default);
     Task<PlcItemResult> AddInterfaceAsync(string plcProjPath, string name, string declaration, string? innerXml = null, string folder = "ITFs", CancellationToken ct = default);
     Task<PlcItemResult> AddGvlAsync(string plcProjPath, string name, string declaration, string folder = "GVLs", CancellationToken ct = default);
