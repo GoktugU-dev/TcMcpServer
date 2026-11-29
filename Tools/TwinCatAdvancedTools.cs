@@ -17,7 +17,7 @@ public class TwinCatAdvancedTools
         _advancedService = advancedService;
     }
 
-    [McpServerTool(Name = "twincat_get_ether_cat_slave_state")]
+    [McpServerTool(Name = "twincat_get_ethercat_slave_state")]
     [Description("Get the EtherCAT state (INIT, PREOP, SAFEOP, OP) and active error diagnostics of an EtherCAT slave device via ADS.")]
     public async Task<string> TwinCatGetEtherCatSlaveState(
         [Description("AMS NetId of the EtherCAT Master (e.g. '127.0.0.1.2.1')")] string netId,
@@ -29,7 +29,7 @@ public class TwinCatAdvancedTools
         return JsonSerializer.Serialize(result, new JsonSerializerOptions { WriteIndented = true });
     }
 
-    [McpServerTool(Name = "twincat_get_ether_cat_slave_crc_counters")]
+    [McpServerTool(Name = "twincat_get_ethercat_slave_crc_counters")]
     [Description("Read EtherCAT slave hardware Port 0-3 CRC error counters to diagnose physical layer cable damage or packet loss.")]
     public async Task<string> TwinCatGetEtherCatSlaveCrcCounters(
         [Description("AMS NetId of the EtherCAT Master (e.g. '127.0.0.1.2.1')")] string netId,

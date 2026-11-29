@@ -201,8 +201,8 @@ These tools work directly with PLC project files and can run without opening XAE
 
 | MCP tool | What it does |
 | --- | --- |
-| `twincat_get_ether_cat_slave_state` | Read an EtherCAT slave's state, error flags, and link status through the master. |
-| `twincat_get_ether_cat_slave_crc_counters` | Read CRC error counters for hardware ports 0 through 3 on an EtherCAT slave. |
+| `twincat_get_ethercat_slave_state` | Read an EtherCAT slave's state, error flags, and link status through the master. |
+| `twincat_get_ethercat_slave_crc_counters` | Read CRC error counters for hardware ports 0 through 3 on an EtherCAT slave. |
 | `ads_read_coe_sdo` | Read an EtherCAT slave's CANopen-over-EtherCAT object by index and subindex. Requires the master's AMS NetId and the slave's fixed address. |
 | `ads_write_coe_sdo` | Write an EtherCAT slave's CANopen-over-EtherCAT object by index and subindex. Requires the master's AMS NetId and the slave's fixed address. |
 
