@@ -547,59 +547,64 @@ $"""
         }
     }
 
-    private static void EnsureOwnerFolder(XElement owner, string folderPath)
+    private static string[] SplitFolderPath(string path) =>
+        path.Split(['\\', '/'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+    private static XElement? FindChildFolder(XElement parent, string name) =>
+        parent.Elements("Folder").FirstOrDefault(folder =>
+            string.Equals((string?)folder.Attribute("Name"), name, StringComparison.OrdinalIgnoreCase));
+
+    private static void InsertFolder(XElement parent, XElement folder)
     {
-        if (string.IsNullOrWhiteSpace(folderPath)) return;
+        var anchor = parent.Elements("Folder").LastOrDefault()
+            ?? parent.Element("Implementation") ?? parent.Element("Declaration");
+        if (anchor == null)
+            parent.Add(folder);
+        else
+            anchor.AddAfterSelf(folder);
+    }
 
-        string normalized = folderPath.Replace('/', '\\').Trim('\\');
-        if (string.IsNullOrEmpty(normalized)) return;
-
-        string[] segments = normalized.Split('\\', StringSplitOptions.RemoveEmptyEntries);
-        string currentPath = "";
-
-        foreach (var segment in segments)
+    private static XElement? ResolveOwnerFolder(XElement owner, string[] segments, bool create = false)
+    {
+        var parent = owner;
+        foreach (string segment in segments)
         {
-            string segName = segment.Trim();
-            if (string.IsNullOrEmpty(segName)) continue;
-
-            var existingFolder = owner.Elements("Folder").FirstOrDefault(f =>
-                string.Equals((string?)f.Attribute("Name"), segName, StringComparison.OrdinalIgnoreCase) &&
-                (string.IsNullOrEmpty(currentPath)
-                    ? (f.Attribute("FolderPath") == null || string.IsNullOrEmpty((string?)f.Attribute("FolderPath")))
-                    : string.Equals((string?)f.Attribute("FolderPath"), currentPath + "\\", StringComparison.OrdinalIgnoreCase)));
-
-            if (existingFolder == null)
+            var child = FindChildFolder(parent, segment);
+            if (child == null)
             {
-                string idStr = "{" + Guid.NewGuid().ToString("D") + "}";
-                var newFolder = new XElement("Folder",
-                    new XAttribute("Name", segName),
-                    new XAttribute("Id", idStr)
-                );
-                if (!string.IsNullOrEmpty(currentPath))
-                {
-                    newFolder.Add(new XAttribute("FolderPath", currentPath + "\\"));
-                }
-
-                var lastFolder = owner.Elements("Folder").LastOrDefault();
-                if (lastFolder != null)
-                {
-                    lastFolder.AddAfterSelf(newFolder);
-                }
-                else
-                {
-                    var impl = owner.Element("Implementation") ?? owner.Element("Declaration");
-                    if (impl != null)
-                    {
-                        impl.AddAfterSelf(newFolder);
-                    }
-                    else
-                    {
-                        owner.Add(newFolder);
-                    }
-                }
+                if (!create) return null;
+                child = new XElement("Folder",
+                    new XAttribute("Name", segment),
+                    new XAttribute("Id", Guid.NewGuid().ToString("B")));
+                InsertFolder(parent, child);
             }
 
-            currentPath = string.IsNullOrEmpty(currentPath) ? segName : $"{currentPath}\\{segName}";
+            parent = child;
+        }
+        return parent;
+    }
+
+    private static string GetFolderPath(XElement folder) =>
+        string.Join('\\', folder.AncestorsAndSelf("Folder").Reverse().Select(f => (string?)f.Attribute("Name"))) + "\\";
+
+    private static void MigrateLegacyOwnerFolders(XElement owner)
+    {
+        // XAE nests the Folder elements themselves and stores FolderPath only on members.
+        var legacyFolders = owner.Elements("Folder")
+            .Where(folder => folder.Attribute("FolderPath") != null)
+            .Select(folder => (Folder: folder, Parent: SplitFolderPath((string)folder.Attribute("FolderPath")!)))
+            .OrderBy(entry => entry.Parent.Length)
+            .ToList();
+
+        foreach (var (folder, _) in legacyFolders)
+            folder.Remove();
+
+        foreach (var (folder, parentPath) in legacyFolders)
+        {
+            var parent = ResolveOwnerFolder(owner, parentPath, create: true)!;
+            folder.Attribute("FolderPath")!.Remove();
+            if (FindChildFolder(parent, (string)folder.Attribute("Name")!) == null)
+                InsertFolder(parent, folder);
         }
     }
 
@@ -607,21 +612,10 @@ $"""
     {
         if (folder == null) return;
 
-        if (string.IsNullOrWhiteSpace(folder))
-        {
-            itemElem.Attribute("FolderPath")?.Remove();
-            return;
-        }
-
-        string normalized = folder.Replace('/', '\\').Trim('\\');
-        if (string.IsNullOrEmpty(normalized))
-        {
-            itemElem.Attribute("FolderPath")?.Remove();
-            return;
-        }
-
-        EnsureOwnerFolder(owner, normalized);
-        itemElem.SetAttributeValue("FolderPath", normalized + "\\");
+        MigrateLegacyOwnerFolders(owner);
+        string[] segments = SplitFolderPath(folder);
+        itemElem.SetAttributeValue("FolderPath",
+            segments.Length == 0 ? null : GetFolderPath(ResolveOwnerFolder(owner, segments, create: true)!));
     }
 
     public async Task<PlcItemResult> SetMethodAsync(string plcProjPath, string pouName, string methodName, string declaration, string implementation, string? accessModifier = null, string? folder = null, CancellationToken ct = default)
@@ -797,7 +791,8 @@ $"""
             var owner = isInterface ? doc.Descendants("Itf").FirstOrDefault() : doc.Descendants("POU").FirstOrDefault();
             if (owner == null) return new PlcItemResult(false, folderName, "Folder", null, "Invalid POU or Interface file structure.");
 
-            EnsureOwnerFolder(owner, folderName);
+            MigrateLegacyOwnerFolders(owner);
+            ResolveOwnerFolder(owner, SplitFolderPath(folderName), create: true);
 
             await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, folderName, "Folder", filePath);
@@ -839,7 +834,7 @@ $"""
                 return new PlcItemResult(false, itemName, "Item", null, $"Item '{itemName}' not found in '{pouName}'.");
             }
 
-            ApplyItemFolder(itemElem, owner, folder);
+            ApplyItemFolder(itemElem, owner, folder ?? "");
 
             await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, itemName, itemElem.Name.LocalName, filePath);
@@ -872,45 +867,36 @@ $"""
             var owner = doc.Descendants("POU").FirstOrDefault() ?? doc.Descendants("Itf").FirstOrDefault();
             if (owner == null) return new PlcItemResult(false, folderName, "Folder", filePath, "Invalid POU/Itf XML structure.");
 
-            string normFolder = folderName.Replace('/', '\\').Trim('\\');
-            string targetPrefix = normFolder + "\\";
-
-            var targetFolder = owner.Elements("Folder")
-                .FirstOrDefault(f => string.Equals((string?)f.Attribute("Name"), normFolder, StringComparison.OrdinalIgnoreCase) ||
-                                     string.Equals(((string?)f.Attribute("FolderPath") ?? "") + (string?)f.Attribute("Name"), normFolder, StringComparison.OrdinalIgnoreCase));
-
+            MigrateLegacyOwnerFolders(owner);
+            string[] segments = SplitFolderPath(folderName);
+            var targetFolder = segments.Length == 0 ? null : ResolveOwnerFolder(owner, segments);
             if (targetFolder == null)
             {
                 return new PlcItemResult(false, folderName, "Folder", filePath, $"Folder '{folderName}' not found in '{pouName}'.");
             }
 
+            string targetPrefix = GetFolderPath(targetFolder);
             var itemsInFolder = owner.Elements()
-                .Where(e => {
-                    string? fp = (string?)e.Attribute("FolderPath");
-                    return fp != null && (fp.Equals(targetPrefix, StringComparison.OrdinalIgnoreCase) || fp.StartsWith(targetPrefix, StringComparison.OrdinalIgnoreCase));
-                })
+                .Where(item => ((string?)item.Attribute("FolderPath"))?.StartsWith(targetPrefix, StringComparison.OrdinalIgnoreCase) == true)
                 .ToList();
 
+            targetFolder.Remove();
             if (recursive)
             {
                 foreach (var item in itemsInFolder) item.Remove();
-                var subfolders = owner.Elements("Folder")
-                    .Where(f => {
-                        string? fp = (string?)f.Attribute("FolderPath");
-                        return fp != null && (fp.Equals(targetPrefix, StringComparison.OrdinalIgnoreCase) || fp.StartsWith(targetPrefix, StringComparison.OrdinalIgnoreCase));
-                    })
-                    .ToList();
-                foreach (var sf in subfolders) sf.Remove();
             }
             else
             {
                 foreach (var item in itemsInFolder)
-                {
                     item.Attribute("FolderPath")?.Remove();
+
+                foreach (var subfolder in targetFolder.Descendants("Folder").ToList())
+                {
+                    subfolder.Remove();
+                    if (FindChildFolder(owner, (string)subfolder.Attribute("Name")!) == null)
+                        InsertFolder(owner, subfolder);
                 }
             }
-
-            targetFolder.Remove();
 
             await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, folderName, "Folder", filePath);
