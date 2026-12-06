@@ -19,7 +19,8 @@ See the [MCP tool catalog](#mcp-tool-catalog) for the complete list. The server'
 - Windows and the .NET 10 SDK to build from source. The framework-dependent output needs the .NET 10 runtime.
 - TwinCAT XAE integrated with Visual Studio or a compatible TwinCAT XAE Shell for Automation Interface tools such as solution creation and compilation. PLC source tools read and edit engineering files directly.
 - A working ADS router and a reachable target runtime for ADS operations.
-- Node.js on `PATH` for HMI scaffolding. Opening and building a generated HMI solution also requires TwinCAT HMI Engineering and its Beckhoff packages.
+- TwinCAT HMI Engineering (TE2000) and its local Beckhoff NuGet feed to generate and build an HMI solution.
+- Node.js on `PATH` to run the repository's tests.
 
 ## Build and connect
 
@@ -47,7 +48,7 @@ Configure your MCP client to launch `dotnet` with the absolute path to the Relea
 }
 ```
 
-Replace the example path with your checkout path. The client starts the server and communicates through stdin and stdout. Diagnostic logs go to stderr. Keep the build output together when copying it to another development machine. In particular, the HMI scaffolder loads its script and template from the `Scaffolding` directory beside the DLL.
+Replace the example path with your checkout path. The client starts the server and communicates through stdin and stdout. Diagnostic logs go to stderr. Use the complete framework-dependent publish output, including the license files, when copying it to another development machine.
 
 ### First engineering session
 
@@ -64,7 +65,9 @@ Pass an absolute `.plcproj` path or its project directory as `plcProjectPath`. P
 
 ### Generate an HMI solution
 
-Call `twincat_create_hmi_solution` with an absolute `destinationFolder` and a `solutionName`. For example, set `destinationFolder` to `C:\work` and `solutionName` to `PanelDemo`. The output includes an editable `.sln`, `.hmiproj` and `.hmiextproj`. Use TwinCAT HMI Engineering to restore the packages, open the designer and configure deployment settings for the generated project.
+Call `twincat_create_hmi_solution` with an absolute `destinationFolder` and a `solutionName`. For example, set `destinationFolder` to `C:\work` and `solutionName` to `PanelDemo`. The output includes an editable `.sln`, `.hmiproj` and `.hmiextproj`. The generator reads the locally installed starter and TypeScript framework templates. Use TwinCAT HMI Engineering to restore the packages, open the designer and configure deployment settings. The generated engineering server listens on loopback. Configure a certificate and private key unique to each deployment that uses HTTPS.
+
+For a nonstandard TE2000 installation, set `TCMCP_HMI_ENGINEERING_DIR` to the engineering installation directory and `TCMCP_HMI_NUGET_DIR` to its local Beckhoff package feed. The generator selects the most recent stable version available in that feed for each required Beckhoff package.
 
 The generator creates `PanelDemo` inside `C:\work`. It can use an existing empty output directory and rejects a populated one. Use distinct HMI and control library project names. The library name uses identifier segments separated by periods, such as `PanelDemo.Controls`. The optional sample control name is a single identifier, such as `StatusIndicator`.
 
@@ -82,7 +85,11 @@ One-shot commands write their JSON result to stdout and diagnostics to stderr. E
 
 ## Target selection and diagnostics
 
-XAE and ADS use separate target selection. `twincat_get_target_net_id` reads the target configured in the XAE project. ADS calls use their own `amsNetId` and port. With the ADS target omitted, the call defaults to the local AMS address. Verify the intended runtime and NetId before activation, motion and critical writes. Check simulation status independently of the address and obtain explicit operator authorization before activation or motion on physical equipment.
+XAE and ADS use separate target selection. `twincat_get_target_net_id` reads the target configured in the XAE project. ADS calls use their own `amsNetId` and port. ADS reads with no target use the local AMS address.
+
+Runtime writes are disabled by default. This includes ADS symbol and CoE writes, ADS state changes, PLC start, stop and reset, NC reset, XAE configuration activation, PLC Online Change and boot project creation. For an authorized engineering session, the operator sets `TCMCP_RUNTIME_WRITE_TARGET` to the exact AMS NetId and `TCMCP_RUNTIME_WRITE_TOOLS` to a comma-separated list of the specific tool names before starting the server. An ADS write call must supply that same NetId. For XAE calls, the server checks the actual configured target immediately before the operation. Configuration activation defaults to leaving the Run restart option off.
+
+Verify the intended runtime and NetId before starting an enabled session. Check simulation status independently of the address. Obtain explicit operator authorization before activating a configuration or commanding motion on physical equipment.
 
 Project variant tools depend on the Automation Interface exposed by the installed XAE version. The XAE build uses the selected configuration and platform. Select those settings in the engineering environment before calling the build tool.
 
@@ -169,7 +176,7 @@ These tools work directly with PLC project files and can run without opening XAE
 | `twincat_add_variant` | Create a project variant. |
 | `twincat_set_active_variant` | Select the active project variant. |
 | `twincat_delete_variant` | Remove a project variant. |
-| `twincat_activate_config` | Activate the TwinCAT configuration on the configured target and optionally restart in Run mode. |
+| `twincat_activate_config` | Activate the TwinCAT configuration on the configured target. Restarting in Run mode is opt-in. |
 | `plc_online_change` | Trigger the XAE PLC Online Change command for a solution with exactly one TwinCAT project containing exactly one PLC project. |
 
 ### ADS symbol access
@@ -215,6 +222,18 @@ These tools work directly with PLC project files and can run without opening XAE
 | `nc_get_axis_state` | Read live position, velocity, following error, and error ID for an NC axis via ADS. |
 | `nc_reset_axis` | Request an NC axis software reset to clear errors. |
 
+## Customer distribution
+
+Review the [project terms](LICENSE) and include the [third-party notices](Licenses/README.md) with the delivery. The publish output includes these files. Use the customer's own licensed Visual Studio, TwinCAT XAE and TwinCAT HMI Engineering installations for the corresponding features.
+
+Build a framework-dependent Windows package from the reviewed commit.
+
+```powershell
+dotnet publish .\TcMcpServer.csproj -c Release --self-contained false -o .\bin\customer-publish
+```
+
+Source deliveries should use an archive of the reviewed commit. Older Git revisions contain retired HMI development CA keys. If either CA was trusted outside development, replace it and remove the old trust from the affected hosts and clients.
+
 ## Source layout
 
 | Path | Role |
@@ -223,4 +242,4 @@ These tools work directly with PLC project files and can run without opening XAE
 | [Tools](Tools) | MCP tool definitions and argument descriptions |
 | [Services](Services) | ADS, XAE automation and PLC source operations |
 | [Core](Core) | COM thread management and process lifecycle support |
-| [Scaffolding](Scaffolding) | TwinCAT HMI generator and bundled project template |
+| [Scaffolding](Scaffolding) | TwinCAT HMI generator for locally installed engineering templates |

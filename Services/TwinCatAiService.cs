@@ -3,16 +3,16 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.ComTypes;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Xml.Linq;
-using EnvDTE;
-using EnvDTE80;
 using Microsoft.Extensions.Logging;
 using TcMcpServer.Core;
+using TcMcpServer.Scaffolding;
 
 namespace TcMcpServer.Services;
 
@@ -21,13 +21,25 @@ public class TwinCatAiService : ITwinCatAiService
     private readonly ILogger<TwinCatAiService> _logger;
     private readonly StaTaskRunner _staRunner = new();
     private readonly object _staticRoutesLock = new();
-    private DTE? _activeDte;
+    private readonly RuntimeWriteAccess _runtimeWrites;
+    private dynamic? _activeDte;
     private bool _ownsDteInstance;
+
+    // Values from the Visual Studio Error List automation contract.
+    private const int VisualStudioBuildErrorLevel = 4;
+    private const int VisualStudioBuildWarningLevel = 2;
+
     private int _disposed;
 
     public TwinCatAiService(ILogger<TwinCatAiService> logger)
+        : this(logger, new RuntimeWriteAccess())
+    {
+    }
+
+    internal TwinCatAiService(ILogger<TwinCatAiService> logger, RuntimeWriteAccess runtimeWrites)
     {
         _logger = logger;
+        _runtimeWrites = runtimeWrites;
     }
 
     public static string? FindTwinCatProjectTemplate()
@@ -154,12 +166,12 @@ public class TwinCatAiService : ITwinCatAiService
 
                 Console.Error.WriteLine($"[TwinCatAiService] Adding TwinCAT project '{actualProjectName}' from template '{templatePath}'...");
                 dynamic sol = dte.Solution;
-                Project project = sol.AddFromTemplate(templatePath, fullFolder, actualProjectName, false);
+                dynamic project = sol.AddFromTemplate(templatePath, fullFolder, actualProjectName, false);
 
                 string tsprojPath = project?.FullName ?? Path.Combine(fullFolder, actualProjectName, actualProjectName + ".tsproj");
 
                 string? createdPlcPath = null;
-                if (addPlcProject && project?.Object != null)
+                if (addPlcProject && project is not null && project.Object is not null)
                 {
                     dynamic sysMan = project.Object;
                     Console.Error.WriteLine($"[TwinCatAiService] Adding PLC project '{actualPlcName}' using template '{actualPlcTemplate}'...");
@@ -229,59 +241,10 @@ public class TwinCatAiService : ITwinCatAiService
 
         try
         {
-            string scriptPath = Path.Combine(AppContext.BaseDirectory, "Scaffolding", "scaffold-hmi.js");
-
-            if (!File.Exists(scriptPath))
-            {
-                return new TwinCatActionResult(false, $"Scaffolding script not found at {scriptPath}");
-            }
-
-            var startInfo = new System.Diagnostics.ProcessStartInfo
-            {
-                FileName = "node",
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                UseShellExecute = false,
-                CreateNoWindow = true
-            };
-
-            startInfo.ArgumentList.Add(scriptPath);
-            startInfo.ArgumentList.Add("--name");
-            startInfo.ArgumentList.Add(pureSolutionName);
-            startInfo.ArgumentList.Add("--dest");
-            startInfo.ArgumentList.Add(destinationFolder);
-            startInfo.ArgumentList.Add("--hmi");
-            startInfo.ArgumentList.Add(actualHmiName);
-            startInfo.ArgumentList.Add("--control");
-            startInfo.ArgumentList.Add(actualControlLibName);
-            startInfo.ArgumentList.Add("--sample-control");
-            startInfo.ArgumentList.Add(actualControlName);
-            startInfo.ArgumentList.Add("--ts");
-            startInfo.ArgumentList.Add(tsVersion);
-
-            using var process = System.Diagnostics.Process.Start(startInfo);
-            if (process == null)
-            {
-                return new TwinCatActionResult(false, "Failed to start node process for HMI scaffolding.");
-            }
-
-            Task<string> stdoutTask = process.StandardOutput.ReadToEndAsync(ct);
-            Task<string> stderrTask = process.StandardError.ReadToEndAsync(ct);
-            await process.WaitForExitAsync(ct);
-            string stdout = await stdoutTask;
-            string stderr = await stderrTask;
-
-            if (process.ExitCode != 0)
-            {
-                return new TwinCatActionResult(false, $"HMI scaffolding failed with exit code {process.ExitCode}: {stderr}");
-            }
-
-            using var generated = JsonDocument.Parse(stdout);
-            string? slnPath = generated.RootElement.GetProperty("solutionPath").GetString();
-            if (!File.Exists(slnPath))
-                return new TwinCatActionResult(false, $"Scaffolding did not produce the expected solution file: {slnPath}");
-
-            return new TwinCatActionResult(true, $"TwinCAT HMI Solution '{pureSolutionName}' created successfully with Framework Control '{actualControlLibName}'.", stdout);
+            var generated = await Task.Run(() => TwinCatHmiScaffolder.Create(destinationFolder, pureSolutionName,
+                actualHmiName, actualControlLibName, actualControlName, tsVersion, ct), ct);
+            string details = JsonSerializer.Serialize(generated, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            return new TwinCatActionResult(true, $"TwinCAT HMI Solution '{pureSolutionName}' created successfully with Framework Control '{actualControlLibName}'.", details);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -325,7 +288,7 @@ public class TwinCatAiService : ITwinCatAiService
 
                 Console.Error.WriteLine($"[TwinCatAiService] Adding TwinCAT project '{projectName}' to solution...");
                 dynamic sol = _activeDte.Solution;
-                Project proj = sol.AddFromTemplate(actualTemplate, dest, projectName, false);
+                dynamic proj = sol.AddFromTemplate(actualTemplate, dest, projectName, false);
 
                 try
                 {
@@ -521,8 +484,8 @@ public class TwinCatAiService : ITwinCatAiService
                 if (_activeDte?.Solution == null)
                     return new TwinCatActionResult(false, "No active solution in Visual Studio.");
 
-                Project? targetProject = null;
-                foreach (Project p in _activeDte.Solution.Projects)
+                dynamic? targetProject = null;
+                foreach (dynamic p in _activeDte.Solution.Projects)
                 {
                     if (string.Equals(p.Name, projectName, StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(Path.GetFileNameWithoutExtension(p.FullName), projectName, StringComparison.OrdinalIgnoreCase) ||
@@ -697,39 +660,9 @@ public class TwinCatAiService : ITwinCatAiService
 
                 solutionBuild.Build(true); // WaitForBuildToFinish = true
 
-                // Collect diagnostics from ErrorList
-                var diagnostics = new List<BuildDiagnostic>();
-                var dte2 = (DTE2)dte;
-                var errorList = dte2.ToolWindows.ErrorList;
-                var errorItems = errorList.ErrorItems;
-
-                int errorCount = 0;
-                int warningCount = 0;
-
-                for (int i = 1; i <= errorItems.Count; i++)
-                {
-                    var item = errorItems.Item(i);
-                    string severity = item.ErrorLevel switch
-                    {
-                        vsBuildErrorLevel.vsBuildErrorLevelHigh => "Error",
-                        vsBuildErrorLevel.vsBuildErrorLevelMedium => "Warning",
-                        _ => "Info"
-                    };
-
-                    if (severity == "Error") errorCount++;
-                    else if (severity == "Warning") warningCount++;
-
-                    diagnostics.Add(new BuildDiagnostic(
-                        Severity: severity,
-                        Description: item.Description,
-                        File: item.FileName,
-                        Line: item.Line,
-                        Column: item.Column,
-                        Project: item.Project
-                    ));
-
-                    if (Marshal.IsComObject(item)) Marshal.ReleaseComObject(item);
-                }
+                var diagnostics = ReadBuildDiagnostics((object)dte, (int)dte.MainWindow.HWnd);
+                int errorCount = diagnostics.Count(item => item.Severity == "Error");
+                int warningCount = diagnostics.Count(item => item.Severity == "Warning");
 
                 int lastBuildInfo = 0;
                 try
@@ -738,8 +671,6 @@ public class TwinCatAiService : ITwinCatAiService
                 }
                 catch { }
 
-                if (Marshal.IsComObject(errorItems)) Marshal.ReleaseComObject(errorItems);
-                if (Marshal.IsComObject(errorList)) Marshal.ReleaseComObject(errorList);
                 if (Marshal.IsComObject(solutionBuild)) Marshal.ReleaseComObject(solutionBuild);
 
                 bool success = errorCount == 0 && lastBuildInfo == 0;
@@ -768,7 +699,71 @@ public class TwinCatAiService : ITwinCatAiService
         });
     }
 
-    public async Task<TwinCatActionResult> ActivateConfigurationAsync(string solutionPath, bool restartInRun = true, CancellationToken ct = default)
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+
+    private static List<BuildDiagnostic> ReadBuildDiagnostics(object dte, int windowHandle)
+    {
+        if (GetWindowThreadProcessId(windowHandle, out uint processId) == 0)
+            throw new InvalidOperationException("The process hosting Visual Studio automation could not be identified.");
+        using var ideProcess = System.Diagnostics.Process.GetProcessById((int)processId);
+        string ideDirectory = Path.GetDirectoryName(ideProcess.MainModule?.FileName)
+            ?? throw new InvalidOperationException("The Visual Studio installation directory could not be identified.");
+
+        // The Error List is on DTE2, outside DTE's default dispatch interface. Use the running
+        // IDE's interop metadata for these calls and preserve the existing compiler diagnostics.
+        var interop = (from folder in new[] { "PublicAssemblies", "PrivateAssemblies", "" }
+                       from name in new[] { "Microsoft.VisualStudio.Interop.dll", "EnvDTE80.dll" }
+                       let path = Path.Combine(ideDirectory, folder, name)
+                       where File.Exists(path)
+                       select path).FirstOrDefault()
+            ?? throw new FileNotFoundException("Visual Studio's installed automation assemblies were not found.", ideDirectory);
+        var assembly = Assembly.LoadFrom(interop);
+        Type AutomationType(string name) => assembly.GetType("EnvDTE80." + name, throwOnError: true)!;
+        object? toolWindows = null;
+        object? errorList = null;
+        object? errorItems = null;
+        try
+        {
+            toolWindows = AutomationType("DTE2").GetProperty("ToolWindows")!.GetValue(dte);
+            errorList = AutomationType("ToolWindows").GetProperty("ErrorList")!.GetValue(toolWindows);
+            var itemsType = AutomationType("ErrorItems");
+            errorItems = AutomationType("ErrorList").GetProperty("ErrorItems")!.GetValue(errorList);
+            int count = (int)itemsType.GetProperty("Count")!.GetValue(errorItems)!;
+            var getItem = itemsType.GetMethod("Item")!;
+            var itemType = AutomationType("ErrorItem");
+            var diagnostics = new List<BuildDiagnostic>(count);
+            for (int index = 1; index <= count; index++)
+            {
+                object item = getItem.Invoke(errorItems, [index])!;
+                try
+                {
+                    object? Read(string property) => itemType.GetProperty(property)!.GetValue(item);
+                    string severity = Convert.ToInt32(Read("ErrorLevel")) switch
+                    {
+                        VisualStudioBuildErrorLevel => "Error",
+                        VisualStudioBuildWarningLevel => "Warning",
+                        _ => "Info"
+                    };
+                    diagnostics.Add(new BuildDiagnostic(severity, (string)Read("Description")!,
+                        (string?)Read("FileName"), (int)Read("Line")!, (int)Read("Column")!, (string?)Read("Project")));
+                }
+                finally
+                {
+                    Marshal.ReleaseComObject(item);
+                }
+            }
+            return diagnostics;
+        }
+        finally
+        {
+            foreach (object? resource in new[] { errorItems, errorList, toolWindows })
+                if (resource is not null && Marshal.IsComObject(resource))
+                    Marshal.ReleaseComObject(resource);
+        }
+    }
+
+    public async Task<TwinCatActionResult> ActivateConfigurationAsync(string solutionPath, bool restartInRun = false, CancellationToken ct = default)
     {
         return await _staRunner.RunAsync(() =>
         {
@@ -783,6 +778,7 @@ public class TwinCatAiService : ITwinCatAiService
                     return new TwinCatActionResult(false, "Could not find a TwinCAT project (.tsproj) in the solution.");
                 }
 
+                _runtimeWrites.RequireXaeTarget("twincat_activate_config", (string?)sysMan.GetTargetNetId());
                 sysMan.ActivateConfiguration();
 
                 if (restartInRun)
@@ -820,6 +816,7 @@ public class TwinCatAiService : ITwinCatAiService
                     return new TwinCatActionResult(false, "Could not find a TwinCAT project (.tsproj) in the solution.");
                 }
 
+                _runtimeWrites.RequireXaeTarget("twincat_create_boot_project", (string?)sysMan.GetTargetNetId());
                 dynamic tipcTree = sysMan.LookupTreeItem("TIPC");
                 if (tipcTree == null)
                 {
@@ -870,7 +867,7 @@ public class TwinCatAiService : ITwinCatAiService
             try
             {
                 ct.ThrowIfCancellationRequested();
-                bool attachedToUserIde = _activeDte != null && (!_ownsDteInstance || _activeDte.UserControl);
+                bool attachedToUserIde = _activeDte is not null && (!_ownsDteInstance || _activeDte.UserControl);
                 CleanupActiveDte();
                 return new TwinCatActionResult(true, attachedToUserIde
                     ? "Detached from the user-controlled IDE session."
@@ -1438,6 +1435,7 @@ public class TwinCatAiService : ITwinCatAiService
                     return new TwinCatActionResult(false, $"The requested PLC project '{plcProjectName}' does not match the sole PLC project '{actualName}'.");
                 }
 
+                _runtimeWrites.RequireXaeTarget("plc_online_change", (string?)systemManager.GetTargetNetId());
                 dte.ExecuteCommand("TwinCAT.PLC.OnlineChange");
                 return new TwinCatActionResult(true, $"TwinCAT PLC Online Change command triggered for '{actualName}'.");
             }
@@ -1756,7 +1754,7 @@ public class TwinCatAiService : ITwinCatAiService
     {
         if (_activeDte?.Solution == null) return null;
 
-        foreach (Project project in _activeDte.Solution.Projects)
+        foreach (dynamic project in _activeDte.Solution.Projects)
         {
             if (project.FullName.EndsWith(".tsproj", StringComparison.OrdinalIgnoreCase) ||
                 project.Name.EndsWith("TwinCAT Project", StringComparison.OrdinalIgnoreCase))
@@ -1796,7 +1794,7 @@ public class TwinCatAiService : ITwinCatAiService
         return null;
     }
 
-    private static DTE? CreateNewDte()
+    private static dynamic? CreateNewDte()
     {
         string[] progIds =
         {
@@ -1815,7 +1813,7 @@ public class TwinCatAiService : ITwinCatAiService
                 {
                     var instance = Activator.CreateInstance(type);
                     Console.Error.WriteLine($"[CreateNewDte] Created instance for {progId}");
-                    if (instance is DTE dte) return dte;
+                    if (instance != null && Marshal.IsComObject(instance)) return instance;
                 }
                 catch (Exception ex)
                 {
@@ -1826,7 +1824,7 @@ public class TwinCatAiService : ITwinCatAiService
         return null;
     }
 
-    private static DTE? FindRunningDte(string solutionPath)
+    private static dynamic? FindRunningDte(string solutionPath)
     {
         IRunningObjectTable? rot = null;
         IBindCtx? bindCtx = null;
@@ -1864,8 +1862,9 @@ public class TwinCatAiService : ITwinCatAiService
                     {
                         Console.Error.WriteLine($"[FindRunningDte] Found Matching VS Moniker: {displayName}");
                         rot.GetObject(moniker, out var runningObject);
-                        if (runningObject is DTE dte)
+                        if (runningObject != null && Marshal.IsComObject(runningObject))
                         {
+                            dynamic dte = runningObject;
                             try
                             {
                                 string? solFullName = dte.Solution?.FullName;

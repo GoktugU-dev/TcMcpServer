@@ -33,7 +33,7 @@ public class TwinCatAiTools
     }
 
     [McpServerTool(Name = "twincat_create_hmi_solution")]
-    [Description("Create a brand-new TwinCAT HMI Solution (.sln), HMI Project (.hmiproj), and Framework Control Project (.hmiextproj) from golden reference templates with automated ProjectReference, TcHmiSrv URLMAP, and tchmiconfig.json integration.")]
+    [Description("Create a brand-new TwinCAT HMI Solution (.sln), HMI Project (.hmiproj), and Framework Control Project (.hmiextproj) from the installed TwinCAT HMI Engineering templates with automated ProjectReference, server virtual directories, and tchmiconfig.json integration.")]
     public async Task<string> TwinCatCreateHmiSolution(
         [Description("Directory folder where the new solution folder will be created")] string destinationFolder,
         [Description("Name of the solution (e.g. 'PackagingHmi')")] string solutionName,
@@ -123,7 +123,7 @@ public class TwinCatAiTools
     [Description("Activate the TwinCAT configuration onto the target system and optionally restart TwinCAT in Run Mode.")]
     public async Task<string> TwinCatActivateConfig(
         [Description("Full path to the TwinCAT solution file (.sln)")] string solutionPath,
-        [Description("Whether to automatically restart TwinCAT in Run Mode after activation (default true)")] bool restartInRun = true,
+        [Description("Whether to restart TwinCAT in Run Mode after activation (default false)")] bool restartInRun = false,
         CancellationToken ct = default)
     {
         var result = await _aiService.ActivateConfigurationAsync(solutionPath, restartInRun, ct);

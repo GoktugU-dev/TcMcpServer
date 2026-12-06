@@ -109,7 +109,7 @@ public interface ITwinCatAiService : IDisposable
     Task<TwinCatActionResult> OpenSolutionForUserAsync(string solutionPath, CancellationToken ct = default);
     Task<TwinCatActionResult> OpenSolutionAsync(string solutionPath, bool visible, CancellationToken ct = default);
     Task<TwinCatBuildResult> BuildSolutionAsync(string solutionPath, bool rebuild = false, CancellationToken ct = default);
-    Task<TwinCatActionResult> ActivateConfigurationAsync(string solutionPath, bool restartInRun = true, CancellationToken ct = default);
+    Task<TwinCatActionResult> ActivateConfigurationAsync(string solutionPath, bool restartInRun = false, CancellationToken ct = default);
     Task<TwinCatActionResult> CreateBootProjectAsync(string solutionPath, string? plcProjectName = null, CancellationToken ct = default);
     Task<TwinCatActionResult> CloseSolutionAsync(CancellationToken ct = default);
 

@@ -31,8 +31,11 @@ builder.Logging.AddConsole(options =>
 });
 
 // Register Core TwinCAT & Automation Services
+var runtimeWrites = new RuntimeWriteAccess();
+builder.Services.AddSingleton(runtimeWrites);
+builder.Services.AddSingleton<ITwinCatAiService>(services => new TwinCatAiService(
+    services.GetRequiredService<ILogger<TwinCatAiService>>(), runtimeWrites));
 builder.Services.AddSingleton<ITwinCatAdsService, TwinCatAdsService>();
-builder.Services.AddSingleton<ITwinCatAiService, TwinCatAiService>();
 builder.Services.AddSingleton<ITwinCatPlcCodeService, TwinCatPlcCodeService>();
 builder.Services.AddSingleton<ITwinCatAdvancedService, TwinCatAdvancedService>();
 
@@ -63,7 +66,8 @@ builder.Services.AddMcpServer()
     .WithTools<TwinCatAdsTools>()
     .WithTools<TwinCatAiTools>()
     .WithTools<TwinCatPlcCodeTools>()
-    .WithTools<TwinCatAdvancedTools>();
+    .WithTools<TwinCatAdvancedTools>()
+    .WithRequestFilters(runtimeWrites.AddFilters);
 
 using var parentExit = new CancellationTokenSource();
 using var stopWatching = new CancellationTokenSource();
