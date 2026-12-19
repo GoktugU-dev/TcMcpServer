@@ -2,6 +2,15 @@
 
 TcMcpServer connects a Model Context Protocol (MCP) client to Beckhoff TwinCAT 3 on a Windows engineering workstation. Use it to inspect PLC source, run lint and XAE builds, generate TwinCAT HMI projects, and read diagnostics from a TwinCAT runtime.
 
+## License
+
+All rights reserved in the original portions of TcMcpServer. See the
+[project terms](LICENSE) and [third-party notices](Licenses/README.md).
+
+TcMcpServer is an independent project. Beckhoff does not sponsor or endorse
+this project. Beckhoff and TwinCAT are registered trademarks of Beckhoff
+Automation GmbH. Product names identify the systems this tool works with.
+
 ## Capabilities
 
 | Area | Representative tools |

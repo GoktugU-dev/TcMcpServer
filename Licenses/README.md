@@ -12,3 +12,12 @@ TwinCAT HMI Engineering installation. Generated HMI projects remain subject
 to the terms of that installation and of any other assets included in the
 generated project. Set the generated control package's author and licensing
 metadata before distributing it.
+
+## TwinCAT HMI templates and branding
+
+The generator reads templates from the local TwinCAT HMI Engineering
+installation. This repository does not distribute Beckhoff HMI templates,
+logos or icons. The ADS MIT license covers the ADS packages listed above.
+It does not grant rights to redistribute HMI templates or use Beckhoff
+branding. Check the terms for your installed version and any included
+assets before sharing a generated project.
