@@ -31,7 +31,17 @@ builder.Logging.AddConsole(options =>
 });
 
 // Register Core TwinCAT & Automation Services
-var runtimeWrites = new RuntimeWriteAccess();
+RuntimeWriteAccess runtimeWrites;
+try
+{
+    runtimeWrites = oneShot ? new RuntimeWriteAccess() : RuntimeWriteAccess.CreateForMcpSession();
+}
+catch (InvalidOperationException ex)
+{
+    Console.Error.WriteLine(ex.Message);
+    return 2;
+}
+
 builder.Services.AddSingleton(runtimeWrites);
 builder.Services.AddSingleton<ITwinCatAiService>(services => new TwinCatAiService(
     services.GetRequiredService<ILogger<TwinCatAiService>>(), runtimeWrites));

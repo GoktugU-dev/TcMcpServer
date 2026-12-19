@@ -1,54 +1,9 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
-import { createInterface } from 'node:readline';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
-
-const server = process.env.TCMCP_SERVER_DLL
-    ? resolve(process.env.TCMCP_SERVER_DLL)
-    : fileURLToPath(new URL('../bin/Release/net10.0-windows/TcMcpServer.dll', import.meta.url));
-
-async function withServer(t, overrides, checks) {
-    const child = spawn('dotnet', [server], {
-        env: { ...process.env, TCMCP_RUNTIME_WRITE_TARGET: '', TCMCP_RUNTIME_WRITE_TOOLS: '', ...overrides },
-        stdio: ['pipe', 'pipe', 'inherit'],
-        signal: t.signal
-    });
-    const closed = new Promise(resolveClose => child.once('close', resolveClose));
-    let failure;
-    child.on('error', error => { failure = error; });
-    const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
-    let id = 0;
-
-    function send(message) {
-        child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
-    }
-
-    async function request(method, params) {
-        const currentId = ++id;
-        send({ id: currentId, method, params });
-        const line = await lines.next();
-        if (line.done) throw failure ?? new Error('The MCP server closed stdout.');
-        const reply = JSON.parse(line.value);
-        assert.equal(reply.id, currentId);
-        return reply;
-    }
-
-    try {
-        const initialized = await request('initialize', {
-            protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'distribution-tests', version: '1' }
-        });
-        assert.ok(initialized.result, initialized.error?.message);
-        send({ method: 'notifications/initialized', params: {} });
-        await checks(request);
-    } finally {
-        child.stdin.end();
-        await closed;
-    }
-}
+import { withServer } from './mcp-client.mjs';
 
 function errorText(reply) {
     if (reply.error) return reply.error.message;
@@ -61,6 +16,7 @@ test('runtime writes are hidden and rejected in a default session', { timeout: 1
         const { tools } = (await request('tools/list', {})).result;
         const names = new Set(tools.map(tool => tool.name));
         assert.ok(names.has('ads_read_symbol'));
+        assert.ok(names.has('plc_add_pou'));
         for (const tool of [
             'ads_set_state', 'ads_write_symbol', 'ads_write_symbols_multi',
             'ads_write_coe_sdo', 'plc_start', 'plc_stop', 'plc_reset', 'nc_reset_axis',
@@ -75,6 +31,7 @@ test('runtime writes are hidden and rejected in a default session', { timeout: 1
 
 test('a runtime session enables a named tool and rejects missing or different ADS targets', { timeout: 15000 }, async t => {
     await withServer(t, {
+        TCMCP_READ_ONLY: '0',
         TCMCP_RUNTIME_WRITE_TARGET: '192.0.2.1.1.1',
         TCMCP_RUNTIME_WRITE_TOOLS: 'ads_write_symbol'
     }, async request => {
@@ -89,6 +46,76 @@ test('a runtime session enables a named tool and rejects missing or different AD
             assert.match(errorText(response), /authorized AMS NetId/i);
         }
     });
+});
+
+test('read-only sessions expose only PLC file inspection and ADS diagnostics', { timeout: 15000 }, async t => {
+    const directory = await mkdtemp(join(tmpdir(), 'tcmcp-read-only-'));
+    const project = join(directory, 'Sample.plcproj');
+    const source = join(directory, 'Main.TcPOU');
+    const projectContent = '<Project><ItemGroup><Compile Include="Main.TcPOU" /></ItemGroup></Project>';
+    const sourceContent = '<TcPlcObject/>';
+    const snapshotPath = join(directory, 'snapshot.json');
+    const writeTarget = '192.0.2.1.1.1';
+
+    try {
+        await writeFile(project, projectContent);
+        await writeFile(source, sourceContent);
+        await withServer(t, {
+            TCMCP_READ_ONLY: '1',
+            TCMCP_RUNTIME_WRITE_TARGET: writeTarget,
+            TCMCP_RUNTIME_WRITE_TOOLS: 'ads_write_symbol,twincat_activate_config'
+        }, async request => {
+            const { tools } = (await request('tools/list', {})).result;
+            assert.deepEqual(tools.map(tool => tool.name).sort(), [
+                'ads_browse_symbols', 'ads_get_state', 'ads_read_coe_sdo', 'ads_read_symbol',
+                'ads_read_symbols_multi', 'ads_watch_symbols', 'nc_get_axis_state',
+                'plc_diff_source', 'plc_find_references', 'plc_lint_project', 'plc_list_items',
+                'plc_list_libraries', 'plc_read_source', 'twincat_get_ethercat_slave_crc_counters',
+                'twincat_get_ethercat_slave_state', 'twincat_get_system_info', 'twincat_get_system_realtime_info'
+            ]);
+
+            const catalog = await request('tools/call', {
+                name: 'plc_list_items', arguments: { plcProjectPath: project }
+            });
+            const { Success, Items } = JSON.parse(catalog.result.content[0].text);
+            assert.equal(Success, true);
+            assert.deepEqual(Items, [{ Name: 'Main', ItemType: 'POU', RelativePath: 'Main.TcPOU' }]);
+
+            const read = await request('tools/call', {
+                name: 'ads_read_coe_sdo', arguments: { index: -1, subIndex: 0, amsNetId: writeTarget, port: 1 }
+            });
+            const diagnostic = JSON.parse(read.result.content[0].text);
+            assert.equal(diagnostic.Success, false);
+            assert.match(diagnostic.ErrorMessage, /index/i);
+
+            for (const [name, arguments_] of [
+                ['ads_write_symbol', { symbolName: 'Main.Test', value: true, amsNetId: writeTarget }],
+                ['ads_snapshot_symbols', { symbolNames: ['Main.Test'], outputPath: snapshotPath }],
+                ['plc_delete_item', { plcProjectPath: project, itemName: 'Main' }],
+                ['twincat_activate_config', {}],
+                ['twincat_archive_solution', {}],
+                ['twincat_compare_projects', {}],
+                ['twincat_get_target_net_id', {}],
+                ['twincat_list_routes', {}],
+                ['twincat_open_solution', {}],
+                ['twincat_read_safe_signature', {}]
+            ]) {
+                const reply = await request('tools/call', { name, arguments: arguments_ });
+                assert.match(errorText(reply), /disabled in a read-only server session/i, name);
+            }
+            assert.equal(await readFile(project, 'utf8'), projectContent);
+            assert.equal(await readFile(source, 'utf8'), sourceContent);
+            await assert.rejects(readFile(snapshotPath), { code: 'ENOENT' });
+        });
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+test('invalid read-only settings prevent MCP startup', { timeout: 15000 }, async t => {
+    await assert.rejects(withServer(t, { TCMCP_READ_ONLY: 'invalid' }, () => {
+        assert.fail('The MCP server accepted an invalid read-only setting.');
+    }), /closed stdout \(exit status: 2\)/);
 });
 
 test('installed HMI templates produce consistent project IDs and no reused certificates', { timeout: 15000 }, async t => {
@@ -156,6 +183,20 @@ test('installed HMI templates produce consistent project IDs and no reused certi
             assert.equal(source, 'class SignalLamp {}');
             const repeat = await request('tools/call', { name: 'twincat_create_hmi_solution', arguments: args });
             assert.equal(JSON.parse(repeat.result.content[0].text).Success, false);
+
+            const starterManifest = join(templates, 'StarterPrj_PackagesConfig', 'StarterPrj.vstemplate');
+            const manifest = await readFile(starterManifest, 'utf8');
+            const outsideItem = String.raw`<ProjectItem TargetFileName="..\..\outside.txt">source.ts</ProjectItem>`;
+            await writeFile(starterManifest, manifest.replace('</Project>', outsideItem + '</Project>'));
+            const solutionName = 'OutsidePath';
+            const outside = await request('tools/call', {
+                name: 'twincat_create_hmi_solution', arguments: { ...args, solutionName }
+            });
+            const rejected = JSON.parse(outside.result.content[0].text);
+            assert.equal(rejected.Success, false);
+            assert.match(rejected.Message, /outside its project directory/i);
+            await assert.rejects(access(join(root, 'outside.txt')), { code: 'ENOENT' });
+            await assert.rejects(access(join(root, solutionName)), { code: 'ENOENT' });
         });
     } finally {
         await rm(root, { recursive: true, force: true });

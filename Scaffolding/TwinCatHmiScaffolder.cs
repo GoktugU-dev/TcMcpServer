@@ -309,8 +309,15 @@ internal static class TwinCatHmiScaffolder
 
     private static string ResolveChild(string directory, string relative)
     {
-        string full = Path.GetFullPath(Path.Combine(directory, relative));
-        if (!full.StartsWith(Path.TrimEndingDirectorySeparator(directory) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        string path = relative.Replace('\\', Path.DirectorySeparatorChar);
+        if (Path.IsPathRooted(path) || (path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':'))
+            throw new InvalidDataException("A template file path must be relative to its project directory.");
+
+        string root = Path.GetFullPath(directory);
+        string prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
+        string full = Path.GetFullPath(path, root);
+        StringComparison comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (full.Length <= prefix.Length || !full.StartsWith(prefix, comparison))
             throw new InvalidDataException("A template file path is outside its project directory.");
         return full;
     }

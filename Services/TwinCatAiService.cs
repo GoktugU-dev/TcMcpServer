@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.IO.Enumeration;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -19,7 +20,8 @@ namespace TcMcpServer.Services;
 public class TwinCatAiService : ITwinCatAiService
 {
     private readonly ILogger<TwinCatAiService> _logger;
-    private readonly StaTaskRunner _staRunner = new();
+    private readonly object _staRunnerLock = new();
+    private StaTaskRunner? _staRunner;
     private readonly object _staticRoutesLock = new();
     private readonly RuntimeWriteAccess _runtimeWrites;
     private dynamic? _activeDte;
@@ -29,7 +31,7 @@ public class TwinCatAiService : ITwinCatAiService
     private const int VisualStudioBuildErrorLevel = 4;
     private const int VisualStudioBuildWarningLevel = 2;
 
-    private int _disposed;
+    private bool _disposed;
 
     public TwinCatAiService(ILogger<TwinCatAiService> logger)
         : this(logger, new RuntimeWriteAccess())
@@ -136,7 +138,7 @@ public class TwinCatAiService : ITwinCatAiService
 
         Console.Error.WriteLine($"[TwinCatAiService] CreateSolutionAsync requested: Folder='{fullFolder}', Solution='{pureSolutionName}', Project='{actualProjectName}', AddPlc={addPlcProject} ('{actualPlcName}')");
 
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             try
             {
@@ -276,7 +278,7 @@ public class TwinCatAiService : ITwinCatAiService
         string solDir = Path.GetDirectoryName(Path.GetFullPath(solutionPath))!;
         string dest = string.IsNullOrWhiteSpace(destinationFolder) ? solDir : Path.GetFullPath(destinationFolder);
 
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -322,7 +324,7 @@ public class TwinCatAiService : ITwinCatAiService
         if (string.IsNullOrWhiteSpace(plcProjectName))
             return new TwinCatActionResult(false, "plcProjectName cannot be empty.");
 
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -386,7 +388,7 @@ public class TwinCatAiService : ITwinCatAiService
         if (string.IsNullOrWhiteSpace(plcProjectName))
             return new TwinCatActionResult(false, "plcProjectName cannot be empty.");
 
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -474,7 +476,7 @@ public class TwinCatAiService : ITwinCatAiService
         if (string.IsNullOrWhiteSpace(projectName))
             return new TwinCatActionResult(false, "projectName cannot be empty.");
 
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -551,10 +553,10 @@ public class TwinCatAiService : ITwinCatAiService
         => OpenSolutionAsync(solutionPath, visible: false, ct);
 
     public Task<TwinCatActionResult> OpenSolutionAsync(string solutionPath, bool visible, CancellationToken ct = default)
-        => _staRunner.RunAsync(() => OpenSolutionOnSta(solutionPath, visible, ct));
+        => RunOnStaAsync(() => OpenSolutionOnSta(solutionPath, visible, ct));
 
     public Task<TwinCatActionResult> OpenSolutionForUserAsync(string solutionPath, CancellationToken ct = default)
-        => _staRunner.RunAsync(() =>
+        => RunOnStaAsync(() =>
         {
             var result = OpenSolutionOnSta(solutionPath, visible: true, ct);
             if (!result.Success)
@@ -637,7 +639,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatBuildResult> BuildSolutionAsync(string solutionPath, bool rebuild = false, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success)
@@ -765,7 +767,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> ActivateConfigurationAsync(string solutionPath, bool restartInRun = false, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -803,7 +805,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> CreateBootProjectAsync(string solutionPath, string? plcProjectName = null, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -862,7 +864,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> CloseSolutionAsync(CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             try
             {
@@ -882,7 +884,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> GetTargetNetIdAsync(string solutionPath, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -904,7 +906,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> SetTargetNetIdAsync(string solutionPath, string targetNetId, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -926,7 +928,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> ScanDevicesAsync(string solutionPath, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -951,7 +953,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> ScanBoxesAsync(string solutionPath, string devicePath, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -976,7 +978,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<List<IoTreeNode>> GetIoTreeAsync(string solutionPath, int maxDepth = 3, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return new List<IoTreeNode>();
@@ -1035,7 +1037,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> LinkVariablesAsync(string solutionPath, string var1, string var2, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -1058,7 +1060,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> UnlinkVariablesAsync(string solutionPath, string var1, string var2, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -1081,7 +1083,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<List<NcAxisInfo>> ListNcAxesAsync(string solutionPath, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return new List<NcAxisInfo>();
@@ -1120,7 +1122,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> AddNcAxisAsync(string solutionPath, string axisName, int axisType = 1, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -1146,7 +1148,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<VariantsInfo?> ListVariantsAsync(string solutionPath, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return null;
@@ -1182,7 +1184,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> SetActiveVariantAsync(string solutionPath, string variantName, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -1208,7 +1210,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> AddVariantAsync(string solutionPath, string variantName, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -1234,7 +1236,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> DeleteVariantAsync(string solutionPath, string variantName, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -1260,7 +1262,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TreeItemInfo> GetTreeItemAsync(string solutionPath, string itemPath, bool includeXml = false, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return new TreeItemInfo(false, null, null, itemPath, 0, null, null, openRes.Message);
@@ -1312,7 +1314,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> ExportTreeItemAsync(string solutionPath, string itemPath, string exportFilePath, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -1342,7 +1344,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> ImportTreeItemAsync(string solutionPath, string parentPath, string importFilePath, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -1371,7 +1373,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> DeleteTreeItemAsync(string solutionPath, string itemPath, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -1406,7 +1408,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> PlcOnlineChangeAsync(string solutionPath, string? plcProjectName = null, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -1629,7 +1631,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> AddTaskAsync(string solutionPath, string taskName, int cycleTimeMs = 10, int priority = 20, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -1684,7 +1686,7 @@ public class TwinCatAiService : ITwinCatAiService
 
     public async Task<TwinCatActionResult> ConfigureTaskAsync(string solutionPath, string taskName, int? cycleTimeMs = null, int? priority = null, CancellationToken ct = default)
     {
-        return await _staRunner.RunAsync(() =>
+        return await RunOnStaAsync(() =>
         {
             var openRes = OpenSolutionOnSta(solutionPath, visible: false, ct);
             if (!openRes.Success) return openRes;
@@ -1835,12 +1837,11 @@ public class TwinCatAiService : ITwinCatAiService
         {
             string targetNormalized = Path.GetFullPath(solutionPath);
             int hrRot = GetRunningObjectTable(0, out rot);
-            Console.Error.WriteLine($"[FindRunningDte] GetRunningObjectTable hr={hrRot}, rot={rot != null}");
             if (hrRot != 0 || rot == null) return null;
 
             int hrCtx = CreateBindCtx(0, out bindCtx);
+            if (hrCtx != 0 || bindCtx == null) return null;
             rot.EnumRunning(out enumMoniker);
-            Console.Error.WriteLine($"[FindRunningDte] EnumRunning enumMoniker={enumMoniker != null}");
             if (enumMoniker == null) return null;
 
             var monikers = new IMoniker[1];
@@ -1851,16 +1852,12 @@ public class TwinCatAiService : ITwinCatAiService
                 try
                 {
                     moniker.GetDisplayName(bindCtx, null, out var displayName);
-                    if (!string.IsNullOrEmpty(displayName))
-                    {
-                        Console.Error.WriteLine($"[FindRunningDte] ROT Moniker: {displayName}");
-                    }
+                    if (string.IsNullOrEmpty(displayName)) continue;
 
                     if (displayName.Contains("VisualStudio", StringComparison.OrdinalIgnoreCase) ||
                         displayName.Contains("TcXaeShell", StringComparison.OrdinalIgnoreCase) ||
                         displayName.Contains("DTE", StringComparison.OrdinalIgnoreCase))
                     {
-                        Console.Error.WriteLine($"[FindRunningDte] Found Matching VS Moniker: {displayName}");
                         rot.GetObject(moniker, out var runningObject);
                         if (runningObject != null && Marshal.IsComObject(runningObject))
                         {
@@ -1871,17 +1868,13 @@ public class TwinCatAiService : ITwinCatAiService
                                 if (!string.IsNullOrEmpty(solFullName))
                                 {
                                     string openNormalized = Path.GetFullPath(solFullName);
-                                    Console.Error.WriteLine($"[FindRunningDte] DTE Solution: '{openNormalized}' vs target '{targetNormalized}'");
                                     if (string.Equals(openNormalized, targetNormalized, StringComparison.OrdinalIgnoreCase))
-                                    {
-                                        Console.Error.WriteLine("[FindRunningDte] Matched open solution in Visual Studio!");
                                         return dte;
-                                    }
                                 }
                             }
                             catch (Exception ex)
                             {
-                                Console.Error.WriteLine($"[FindRunningDte] Error checking DTE solution: {ex.Message}");
+                                Console.Error.WriteLine($"[FindRunningDte] Could not inspect an IDE solution ({ex.GetType().Name}, 0x{ex.HResult:X8}).");
                             }
                         }
                     }
@@ -1897,7 +1890,7 @@ public class TwinCatAiService : ITwinCatAiService
         }
         catch (Exception ex)
         {
-            Console.Error.WriteLine($"[FindRunningDte] Exception during ROT lookup: {ex}");
+            Console.Error.WriteLine($"[FindRunningDte] Running Object Table lookup failed ({ex.GetType().Name}, 0x{ex.HResult:X8}).");
         }
         finally
         {
@@ -1909,6 +1902,42 @@ public class TwinCatAiService : ITwinCatAiService
 
         return null;
     }
+
+    private static readonly HashSet<string> ArchiveExcludedDirectories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".git", ".vs", ".vscode", ".idea", ".ssh", ".gnupg", "bin", "obj", "_Boot", "_CompileInfo",
+        "tcmcptmp", "tcmcp_temp", "artifacts"
+    };
+
+    private static readonly HashSet<string> ArchiveExcludedFileNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".git", ".git-credentials", ".envrc", ".flaskenv", ".netrc", "_netrc", ".npmrc", ".pypirc",
+        "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_rsa",
+        "credentials.json", "secrets.json", "appsettings.Local.json", "StaticRoutes.xml",
+        ".DS_Store", "Desktop.ini", "Thumbs.db", "ehthumbs.db"
+    };
+
+    private static readonly HashSet<string> ArchiveExcludedExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".env", ".suo", ".user", ".userosln", ".rsuser", ".docstates", ".tclrs", ".tclsp",
+        ".code-workspace", ".sublime-workspace", ".tmp", ".bak", ".log", ".ilk", ".pdb",
+        ".key", ".pem", ".pfx", ".p12", ".p8", ".ppk", ".pvk", ".snk", ".jks", ".keystore",
+        ".zip", ".7z", ".rar", ".tar", ".tgz", ".tbz2", ".txz", ".tnzip", ".tszip", ".tpzip"
+    };
+
+    private static readonly string[] ArchiveExcludedSuffixes = [
+        ".user.config", ".user.json", ".user.local", ".user.xml", ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst"
+    ];
+
+    private static bool IsDotenvName(string name) =>
+        name.Equals(".env", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith(".env.", StringComparison.OrdinalIgnoreCase) ||
+        name.StartsWith(".env-", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsArchiveExcludedFile(string name) =>
+        IsDotenvName(name) || ArchiveExcludedFileNames.Contains(name) ||
+        ArchiveExcludedExtensions.Contains(Path.GetExtension(name)) ||
+        ArchiveExcludedSuffixes.Any(suffix => name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
 
     public Task<SolutionArchiveResult> ArchiveSolutionAsync(string solutionPath, string? outputZipPath = null, CancellationToken ct = default)
     {
@@ -1934,40 +1963,33 @@ public class TwinCatAiService : ITwinCatAiService
             Directory.CreateDirectory(zipDir);
             stagingZip = Path.Combine(zipDir, $".{Guid.NewGuid():N}.tmp");
 
-            string[] excludedFolderNames = [
-                ".git", ".vs", "bin", "obj", "_Boot", "_CompileInfo", "tcmcptmp", "artifacts"
-            ];
-            string[] excludedExtensions = [
-                ".suo", ".user", ".tmp", ".bak", ".log", ".ilk", ".pdb"
-            ];
-
             int fileCount = 0;
             long uncompressedSize = 0;
 
             using (var zipStream = new FileStream(stagingZip, FileMode.CreateNew, FileAccess.Write))
             using (var archive = new ZipArchive(zipStream, ZipArchiveMode.Create))
             {
-                var allFiles = Directory.EnumerateFiles(solDir, "*", SolutionTreeEnumeration);
+                var allFiles = new FileSystemEnumerable<string>(solDir, (ref FileSystemEntry entry) => entry.ToFullPath(), SolutionTreeEnumeration)
+                {
+                    ShouldIncludePredicate = (ref FileSystemEntry entry) => !entry.IsDirectory,
+                    ShouldRecursePredicate = (ref FileSystemEntry entry) =>
+                    {
+                        string name = entry.FileName.ToString();
+                        return !ArchiveExcludedDirectories.Contains(name) && !IsDotenvName(name);
+                    }
+                };
 
                 foreach (var file in allFiles)
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (file.Equals(targetZip, StringComparison.OrdinalIgnoreCase)) continue;
-
-                    string relPath = Path.GetRelativePath(solDir, file);
-                    string[] parts = relPath.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-
-                    bool isExcluded = parts.SkipLast(1).Any(p => excludedFolderNames.Contains(p, StringComparer.OrdinalIgnoreCase));
-                    if (isExcluded) continue;
-
-                    string ext = Path.GetExtension(file);
-                    if (excludedExtensions.Contains(ext, StringComparer.OrdinalIgnoreCase)) continue;
+                    if (IsArchiveExcludedFile(Path.GetFileName(file))) continue;
 
                     var fi = new FileInfo(file);
                     fileCount++;
                     uncompressedSize += fi.Length;
 
-                    archive.CreateEntryFromFile(file, relPath, CompressionLevel.Optimal);
+                    string relativePath = Path.GetRelativePath(solDir, file).Replace(Path.DirectorySeparatorChar, '/');
+                    archive.CreateEntryFromFile(file, relativePath, CompressionLevel.Optimal);
                 }
             }
 
@@ -2391,18 +2413,31 @@ $RECYCLE.BIN/
     [DllImport("ole32.dll")]
     private static extern int CreateBindCtx(int reserved, out IBindCtx ppbc);
 
+    private Task<T> RunOnStaAsync<T>(Func<T> action)
+    {
+        lock (_staRunnerLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            return (_staRunner ??= new StaTaskRunner()).RunAsync(action);
+        }
+    }
+
     public void Dispose()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
-            return;
-
-        try
+        StaTaskRunner? runner;
+        lock (_staRunnerLock)
         {
-            _staRunner.RunAsync(CleanupActiveDte).GetAwaiter().GetResult();
+            if (_disposed) return;
+            _disposed = true;
+            runner = _staRunner;
         }
-        finally
+
+        if (runner != null)
         {
-            _staRunner.Dispose();
+            using (runner)
+            {
+                runner.RunAsync(CleanupActiveDte).GetAwaiter().GetResult();
+            }
         }
         GC.SuppressFinalize(this);
     }

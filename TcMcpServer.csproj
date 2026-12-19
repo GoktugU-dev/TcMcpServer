@@ -7,14 +7,71 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(CustomerDistribution)' == 'true'">
+    <OutputPath>bin/customer-build/$(Configuration)/</OutputPath>
+    <IntermediateOutputPath>$(BaseIntermediateOutputPath)customer-build/$(Configuration)/</IntermediateOutputPath>
+    <SelfContained>false</SelfContained>
+    <UseAppHost>false</UseAppHost>
+    <DebugType>none</DebugType>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <GenerateRepositoryUrlAttribute>false</GenerateRepositoryUrlAttribute>
+    <PathMap>$(MSBuildProjectDirectory)=/_/</PathMap>
+  </PropertyGroup>
+
   <ItemGroup>
     <PackageReference Include="Beckhoff.TwinCAT.Ads" Version="7.0.348" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="10.0.12" />
     <PackageReference Include="ModelContextProtocol" Version="2.2.0" />
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(CustomerDistribution)' != 'true'">
     <None Update="LICENSE;Licenses/*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <ItemGroup Condition="'$(CustomerDistribution)' == 'true'">
+    <_CustomerLicense Include="Licenses/README.md;
+                               Licenses/Beckhoff-ADS-MIT.txt;
+                               Licenses/Dotnet-Extensions-MIT.txt;
+                               Licenses/Dotnet-Extensions-Third-Party-Notices.txt;
+                               Licenses/Dotnet-Runtime-MIT.txt;
+                               Licenses/Dotnet-Third-Party-Notices.txt;
+                               Licenses/MCP-Apache-2.0.txt;
+                               Licenses/MCP-Third-Party-Notices.txt;
+                               Licenses/Reactive-MIT.txt" />
+    <None Update="LICENSE;README.md;@(_CustomerLicense)" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <Target Name="SetCustomerPublishDirectory" BeforeTargets="PrepareForPublish" Condition="'$(CustomerDistribution)' == 'true'">
+    <PropertyGroup>
+      <_CustomerOutputDirectory>$(BaseOutputPath)customer/</_CustomerOutputDirectory>
+      <_CustomerStagingDirectory>$(_CustomerOutputDirectory)$([System.Guid]::NewGuid().ToString('N'))/</_CustomerStagingDirectory>
+      <PublishDir>$(_CustomerStagingDirectory)publish/</PublishDir>
+    </PropertyGroup>
+    <Error Condition="'$(PublishDir)' != '$(_CustomerStagingDirectory)publish/'"
+           Text="Omit --output when publishing a customer distribution. The package uses its own staging directory." />
+    <Error Condition="'$(Configuration)' != 'Release' or '$(RuntimeIdentifier)' != '' or '$(SelfContained)' != 'false' or '$(UseAppHost)' != 'false'"
+           Text="The customer distribution requires a Release framework-dependent publish without an app host or runtime identifier." />
+  </Target>
+
+  <Target Name="CreateCustomerZip" AfterTargets="Publish" Condition="'$(CustomerDistribution)' == 'true'">
+    <ItemGroup>
+      <_CustomerRequiredFile Include="$(PublishDir)$(AssemblyName).dll;$(PublishDir)$(AssemblyName).deps.json;$(PublishDir)$(AssemblyName).runtimeconfig.json;$(PublishDir)LICENSE;$(PublishDir)README.md;@(_CustomerLicense->'$(PublishDir)%(Identity)')" />
+      <_CustomerAssemblies Include="$(PublishDir)*.dll;$(PublishDir)runtimes/win/lib/*/*.dll" />
+      <_UnexpectedCustomerFile Include="$(PublishDir)**/*"
+                               Exclude="@(_CustomerRequiredFile);@(_CustomerAssemblies)" />
+    </ItemGroup>
+    <Error Condition="!Exists('%(_CustomerRequiredFile.Identity)')"
+           Text="Required customer publish file is missing: %(_CustomerRequiredFile.Identity)" />
+    <Error Condition="'@(_UnexpectedCustomerFile)' != ''"
+           Text="Unexpected files in the customer publish output: @(_UnexpectedCustomerFile, ', ')" />
+    <GetAssemblyIdentity AssemblyFiles="@(_CustomerAssemblies)" />
+    <ZipDirectory SourceDirectory="$(PublishDir)" DestinationFile="$(_CustomerStagingDirectory)$(AssemblyName)-windows.zip" />
+    <Move SourceFiles="$(_CustomerStagingDirectory)$(AssemblyName)-windows.zip"
+          DestinationFiles="$(_CustomerOutputDirectory)$(AssemblyName)-windows.zip" />
+    <RemoveDir Directories="$(_CustomerStagingDirectory)" />
+    <Message Importance="High" Text="Customer archive: $(_CustomerOutputDirectory)$(AssemblyName)-windows.zip" />
+  </Target>
 
 </Project>

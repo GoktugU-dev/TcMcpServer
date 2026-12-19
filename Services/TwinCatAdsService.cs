@@ -537,7 +537,7 @@ public class TwinCatAdsService : ITwinCatAdsService
         if (string.IsNullOrWhiteSpace(netId))
             throw new ArgumentException("Specify the AMS NetId of the EtherCAT master.", nameof(netId));
         if (port is < 1 or >= ushort.MaxValue)
-            throw new ArgumentOutOfRangeException(nameof(port), "Specify the fixed EtherCAT slave address (1–65534) as the ADS port.");
+            throw new ArgumentOutOfRangeException(nameof(port), "Specify the fixed EtherCAT slave address (1-65534) as the ADS port.");
         if (index is < 0 or > ushort.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(index), "The SDO index must be between 0 and 65535.");
         if (subIndex is < 0 or > byte.MaxValue)

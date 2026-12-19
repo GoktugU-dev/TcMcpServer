@@ -48,6 +48,9 @@ public static class ParentProcessWatcher
     /// </summary>
     public static int? GetParentProcessId(int processId)
     {
+        if (!OperatingSystem.IsWindows())
+            return null;
+
         IntPtr hSnapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if (hSnapshot == IntPtr.Zero || hSnapshot == (IntPtr)(-1))
         {
@@ -87,6 +90,10 @@ public static class ParentProcessWatcher
     /// </summary>
     public static async Task WatchParentAsync(Action onParentExit, CancellationToken cancellationToken)
     {
+        // The stdio transport shuts down on EOF when the Win32 process watcher is unavailable.
+        if (!OperatingSystem.IsWindows())
+            return;
+
         int? parentPid = GetParentProcessId(Environment.ProcessId);
         if (parentPid is not > 0)
         {

@@ -136,6 +136,27 @@ public class TwinCatPlcCodeService : ITwinCatPlcCodeService
         }
     }
 
+    private static void SetStructuredText(XElement item, string implementation, string errorMessage)
+    {
+        var body = item.Element("Implementation");
+        if (body == null)
+        {
+            item.Add(new XElement("Implementation", new XElement("ST", new XCData(implementation))));
+        }
+        else if (body.Element("ST") is { } st)
+        {
+            st.ReplaceNodes(new XCData(implementation));
+        }
+        else if (body.HasElements)
+        {
+            throw new InvalidOperationException(errorMessage);
+        }
+        else
+        {
+            body.Add(new XElement("ST", new XCData(implementation)));
+        }
+    }
+
     private static string EscapeCData(string value) => value.Replace("]]>", "]]]]><![CDATA[>");
 
     private static async Task AddSourceAsync(string projectFile, string fullPath, string xmlContent, CancellationToken ct)
@@ -402,34 +423,8 @@ $"""
             var doc = XDocument.Parse(xmlText);
 
             var pou = doc.Root?.Element("POU") ?? throw new InvalidDataException("Invalid TcPOU file structure.");
-            var declElem = pou.Element("Declaration");
-            if (declElem != null)
-            {
-                declElem.ReplaceNodes(new XCData(declaration));
-            }
-            else
-            {
-                pou.AddFirst(new XElement("Declaration", new XCData(declaration)));
-            }
-
-            var implementationElement = pou.Element("Implementation");
-            var stElem = implementationElement?.Element("ST");
-            if (stElem == null && implementationElement?.HasElements == true)
-                throw new InvalidOperationException("The POU implementation uses a language other than Structured Text.");
-            if (stElem != null)
-            {
-                stElem.ReplaceNodes(new XCData(implementation));
-            }
-            else
-            {
-                var implElem = implementationElement;
-                if (implElem == null)
-                {
-                    implElem = new XElement("Implementation");
-                    pou.Add(implElem);
-                }
-                implElem.Add(new XElement("ST", new XCData(implementation)));
-            }
+            SetDeclaration(pou, declaration);
+            SetStructuredText(pou, implementation, "The POU implementation uses a language other than Structured Text.");
 
             await SaveXmlAsync(doc, filePath, ct);
             return new PlcItemResult(true, name, "POU", filePath);
@@ -650,10 +645,8 @@ $"""
 
             if (methodElem != null)
             {
-                var decl = methodElem.Element("Declaration");
-                if (decl != null) decl.ReplaceNodes(new XCData(finalDecl));
-                var st = methodElem.Descendants("ST").FirstOrDefault();
-                if (st != null) st.ReplaceNodes(new XCData(implementation));
+                SetDeclaration(methodElem, finalDecl);
+                SetStructuredText(methodElem, implementation, "The method implementation uses a language other than Structured Text.");
                 if (folder != null) ApplyItemFolder(methodElem, pou, folder);
             }
             else
@@ -752,26 +745,7 @@ $"""
         }
         if (isInterface) return;
 
-        var implementationElement = accessor.Element("Implementation");
-        if (implementationElement == null)
-        {
-            accessor.Add(new XElement("Implementation", new XElement("ST", new XCData(implementation!))));
-            return;
-        }
-
-        var st = implementationElement.Element("ST");
-        if (st != null)
-        {
-            st.ReplaceNodes(new XCData(implementation!));
-        }
-        else if (implementationElement.HasElements)
-        {
-            throw new InvalidOperationException($"The property {name} accessor uses a language other than Structured Text.");
-        }
-        else
-        {
-            implementationElement.Add(new XElement("ST", new XCData(implementation!)));
-        }
+        SetStructuredText(accessor, implementation!, $"The property {name} accessor uses a language other than Structured Text.");
     }
 
     public async Task<PlcItemResult> AddPouFolderAsync(string plcProjPath, string pouName, string folderName, CancellationToken ct = default)
@@ -1366,6 +1340,7 @@ $"""
         var matches = new List<PlcReferenceMatch>();
         try
         {
+            ct.ThrowIfCancellationRequested();
             if (string.IsNullOrWhiteSpace(identifier))
             {
                 return Task.FromResult(new PlcFindReferencesResult(false, identifier, 0, matches, "Identifier cannot be empty."));
@@ -1385,55 +1360,23 @@ $"""
 
             foreach (var file in plcFiles)
             {
+                ct.ThrowIfCancellationRequested();
                 string relPath = Path.GetRelativePath(projDir, file);
                 string fileName = Path.GetFileNameWithoutExtension(file);
-                string ext = Path.GetExtension(file).ToUpperInvariant();
-                string itemType = ext switch
-                {
-                    ".TCPOU" => "POU",
-                    ".TCGVL" => "GVL",
-                    ".TCDUT" => "DUT",
-                    ".TCIO" => "Interface",
-                    _ => "Item"
-                };
+                string itemType = GetItemType(file);
 
                 try
                 {
                     var doc = XDocument.Load(file);
-
-                    // Scan Declaration
-                    var declElem = doc.Descendants("Declaration").FirstOrDefault();
-                    if (declElem != null && !string.IsNullOrEmpty(declElem.Value))
+                    var sourceSections = doc.Descendants("Declaration")
+                        .Concat(doc.Descendants("Implementation").Descendants("ST"));
+                    foreach (var source in sourceSections)
                     {
-                        var lines = declElem.Value.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
+                        string section = GetReferenceSection(source);
+                        var lines = source.Value.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
                         for (int i = 0; i < lines.Length; i++)
                         {
-                            if (regex.IsMatch(lines[i]))
-                            {
-                                matches.Add(new PlcReferenceMatch(
-                                    FilePath: relPath,
-                                    ItemName: fileName,
-                                    ItemType: itemType,
-                                    Section: "Declaration",
-                                    LineNumber: i + 1,
-                                    LineContent: lines[i].Trim()
-                                ));
-                            }
-                        }
-                    }
-
-                    // Scan Implementation(s) (including methods)
-                    var implElems = doc.Descendants("Implementation").Descendants("ST");
-                    foreach (var stElem in implElems)
-                    {
-                        if (string.IsNullOrEmpty(stElem.Value)) continue;
-
-                        string parentMethodName = (string?)stElem.Ancestors("Method").FirstOrDefault()?.Attribute("Name") ?? "";
-                        string section = string.IsNullOrEmpty(parentMethodName) ? "Implementation" : $"Method:{parentMethodName}";
-
-                        var lines = stElem.Value.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None);
-                        for (int i = 0; i < lines.Length; i++)
-                        {
+                            ct.ThrowIfCancellationRequested();
                             if (regex.IsMatch(lines[i]))
                             {
                                 matches.Add(new PlcReferenceMatch(
@@ -1448,7 +1391,7 @@ $"""
                         }
                     }
                 }
-                catch (Exception fEx)
+                catch (Exception fEx) when (fEx is not OperationCanceledException)
                 {
                     _logger.LogWarning(fEx, "Could not scan file {File} for references", file);
                 }
@@ -1456,11 +1399,26 @@ $"""
 
             return Task.FromResult(new PlcFindReferencesResult(true, identifier, matches.Count, matches));
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogError(ex, "Failed to find references for {Id}", identifier);
             return Task.FromResult(new PlcFindReferencesResult(false, identifier, 0, matches, ex.Message));
         }
+    }
+
+    private static string GetReferenceSection(XElement source)
+    {
+        bool declaration = source.Name == "Declaration";
+        string members = string.Join("/", source.Ancestors()
+            .Where(element => element.Name.LocalName is "Method" or "Property" or "Get" or "Set" or "Action" or "Transition")
+            .Reverse()
+            .Select(element => element.Name.LocalName is "Get" or "Set" || element.Attribute("Name") == null
+                ? element.Name.LocalName
+                : $"{element.Name.LocalName}:{(string?)element.Attribute("Name")}"));
+        if (members.Length == 0)
+            return declaration ? "Declaration" : "Implementation";
+
+        return declaration ? $"{members} Declaration" : members;
     }
 
     public async Task<PlcDiffResult> DiffSourceAsync(string plcProjPath, string itemA, string itemB, CancellationToken ct = default)

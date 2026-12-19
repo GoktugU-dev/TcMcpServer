@@ -9,8 +9,18 @@ namespace TcMcpServer.Core;
 
 internal sealed class RuntimeWriteAccess
 {
+    private const string ReadOnlyVariable = "TCMCP_READ_ONLY";
     private const string TargetVariable = "TCMCP_RUNTIME_WRITE_TARGET";
     private const string ToolsVariable = "TCMCP_RUNTIME_WRITE_TOOLS";
+
+    private static readonly HashSet<string> ReadOnlyTools = new(StringComparer.Ordinal)
+    {
+        "plc_list_items", "plc_read_source", "plc_list_libraries", "plc_lint_project",
+        "plc_find_references", "plc_diff_source",
+        "ads_get_state", "ads_read_symbol", "ads_browse_symbols", "ads_read_symbols_multi",
+        "ads_read_coe_sdo", "ads_watch_symbols", "nc_get_axis_state", "twincat_get_system_info",
+        "twincat_get_ethercat_slave_state", "twincat_get_ethercat_slave_crc_counters", "twincat_get_system_realtime_info"
+    };
 
     private static readonly HashSet<string> AdsWrites = new(StringComparer.Ordinal)
     {
@@ -23,11 +33,16 @@ internal sealed class RuntimeWriteAccess
         "twincat_activate_config", "plc_online_change", "twincat_create_boot_project"
     };
 
+    private readonly bool _readOnly;
     private readonly AmsNetId? _target;
-    private readonly HashSet<string> _allowedTools;
+    private readonly HashSet<string> _allowedTools = new(StringComparer.Ordinal);
 
-    public RuntimeWriteAccess()
+    public RuntimeWriteAccess(bool readOnly = false)
     {
+        _readOnly = readOnly;
+        if (_readOnly)
+            return;
+
         string? target = Environment.GetEnvironmentVariable(TargetVariable);
         string? tools = Environment.GetEnvironmentVariable(ToolsVariable);
         _allowedTools = (tools ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
@@ -40,6 +55,13 @@ internal sealed class RuntimeWriteAccess
         if (!TryParseExplicitTarget(target, out _target))
             throw new InvalidOperationException($"{TargetVariable} must be an explicit, nonzero AMS NetId.");
     }
+
+    public static RuntimeWriteAccess CreateForMcpSession() => Environment.GetEnvironmentVariable(ReadOnlyVariable) switch
+    {
+        null or "" or "0" => new RuntimeWriteAccess(),
+        "1" => new RuntimeWriteAccess(readOnly: true),
+        _ => throw new InvalidOperationException($"{ReadOnlyVariable} must be empty, 0, or 1.")
+    };
 
     public void AddFilters(IMcpRequestFilterBuilder filters)
     {
@@ -55,7 +77,9 @@ internal sealed class RuntimeWriteAccess
             if (request.Params is { } call)
             {
                 if (!IsAvailable(call.Name))
-                    throw new McpException($"Runtime write tool '{call.Name}' is disabled for this server session.");
+                    throw new McpException(_readOnly
+                        ? $"Tool '{call.Name}' is disabled in a read-only server session."
+                        : $"Runtime write tool '{call.Name}' is disabled for this server session.");
 
                 if (AdsWrites.Contains(call.Name))
                 {
@@ -76,8 +100,9 @@ internal sealed class RuntimeWriteAccess
         RequireTarget(target);
     }
 
-    private bool IsAvailable(string toolName) =>
-        (!AdsWrites.Contains(toolName) && !XaeWrites.Contains(toolName)) || _allowedTools.Contains(toolName);
+    private bool IsAvailable(string toolName) => _readOnly
+        ? ReadOnlyTools.Contains(toolName)
+        : (!AdsWrites.Contains(toolName) && !XaeWrites.Contains(toolName)) || _allowedTools.Contains(toolName);
 
     private void RequireTarget(string? value)
     {

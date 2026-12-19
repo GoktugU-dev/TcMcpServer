@@ -10,6 +10,8 @@ namespace TcMcpServer.Tools;
 [McpServerToolType]
 public class TwinCatAdsTools
 {
+    private const string RuntimeWriteTarget = "Required AMS NetId. Use the exact target configured for runtime writes in this server session.";
+
     private readonly ITwinCatAdsService _adsService;
 
     public TwinCatAdsTools(ITwinCatAdsService adsService)
@@ -32,7 +34,7 @@ public class TwinCatAdsTools
     [Description("Switch TwinCAT ADS State (e.g. 'Run', 'Stop', 'Config', 'Reset'). To restart TwinCAT, use targetState='Reset' or switch to Config and then Run.")]
     public async Task<string> AdsSetState(
         [Description("Target ADS State: 'Run', 'Stop', 'Config', or 'Reset'")] string targetState,
-        [Description("AMS NetId of target system (leave empty or null for Local)")] string? amsNetId = null,
+        [Description(RuntimeWriteTarget)] string? amsNetId = null,
         [Description("ADS Port (default 851 for PLC runtime 1, 10000 for TwinCAT System Service)")] int? port = 851,
         CancellationToken ct = default)
     {
@@ -53,11 +55,11 @@ public class TwinCatAdsTools
     }
 
     [McpServerTool]
-    [Description("Write a value to a TwinCAT PLC symbol (e.g., set boolean, integer, float, string, or struct).")]
+    [Description("Write a boolean, number, or string value to a TwinCAT PLC symbol.")]
     public async Task<string> AdsWriteSymbol(
         [Description("Full symbol instance path in PLC (e.g., 'MAIN.bStart')")] string symbolName,
-        [Description("Value to write (bool, number, string, or JSON object)")] object value,
-        [Description("AMS NetId of target system (leave empty or null for Local)")] string? amsNetId = null,
+        [Description("Value to write (boolean, number, or string)")] object value,
+        [Description(RuntimeWriteTarget)] string? amsNetId = null,
         [Description("ADS Port (default 851 for PLC runtime 1)")] int? port = 851,
         CancellationToken ct = default)
     {
@@ -82,7 +84,7 @@ public class TwinCatAdsTools
     [McpServerTool]
     [Description("Start the TwinCAT PLC runtime (switch PLC to Run state without restarting system services).")]
     public async Task<string> PlcStart(
-        [Description("AMS NetId of target system (leave empty for Local)")] string? amsNetId = null,
+        [Description(RuntimeWriteTarget)] string? amsNetId = null,
         [Description("ADS Port of PLC runtime (default 851)")] int port = 851,
         CancellationToken ct = default)
     {
@@ -93,7 +95,7 @@ public class TwinCatAdsTools
     [McpServerTool]
     [Description("Stop the TwinCAT PLC runtime (switch PLC to Stop state).")]
     public async Task<string> PlcStop(
-        [Description("AMS NetId of target system (leave empty for Local)")] string? amsNetId = null,
+        [Description(RuntimeWriteTarget)] string? amsNetId = null,
         [Description("ADS Port of PLC runtime (default 851)")] int port = 851,
         CancellationToken ct = default)
     {
@@ -104,7 +106,7 @@ public class TwinCatAdsTools
     [McpServerTool]
     [Description("Reset the TwinCAT PLC runtime.")]
     public async Task<string> PlcReset(
-        [Description("AMS NetId of target system (leave empty for Local)")] string? amsNetId = null,
+        [Description(RuntimeWriteTarget)] string? amsNetId = null,
         [Description("ADS Port of PLC runtime (default 851)")] int port = 851,
         CancellationToken ct = default)
     {
@@ -128,7 +130,7 @@ public class TwinCatAdsTools
     [Description("Write multiple values to TwinCAT PLC symbols in a single batch call.")]
     public async Task<string> AdsWriteSymbolsMulti(
         [Description("Dictionary mapping PLC symbol names to their values (e.g. {'MAIN.bStart': true, 'MAIN.nSpeed': 100})")] Dictionary<string, object> symbolValues,
-        [Description("AMS NetId of target system (leave empty for Local)")] string? amsNetId = null,
+        [Description(RuntimeWriteTarget)] string? amsNetId = null,
         [Description("ADS Port (default 851 for PLC runtime 1)")] int? port = 851,
         CancellationToken ct = default)
     {
@@ -151,7 +153,7 @@ public class TwinCatAdsTools
     [Description("Trigger a software reset on an NC motion axis via ADS Port 500 to clear errors.")]
     public async Task<string> NcResetAxis(
         [Description("Numeric NC axis ID (1, 2, ...)")] int axisId = 1,
-        [Description("AMS NetId of target system (leave empty for Local)")] string? amsNetId = null,
+        [Description(RuntimeWriteTarget)] string? amsNetId = null,
         CancellationToken ct = default)
     {
         var result = await _adsService.NcResetAxisAsync(axisId, amsNetId, ct);
@@ -164,7 +166,7 @@ public class TwinCatAdsTools
         [Description("SDO 16-bit object index (e.g. 0x1018 or 4120)")] int index,
         [Description("SDO 8-bit sub-index (e.g. 1)")] int subIndex,
         [Description("AMS NetId configured on the EtherCAT master")] string amsNetId,
-        [Description("Fixed EtherCAT slave address as the ADS port (1–65534)")] int port,
+        [Description("Fixed EtherCAT slave address as the ADS port (1-65534)")] int port,
         [Description("Maximum data length in bytes (default 4)")] int length = 4,
         CancellationToken ct = default)
     {
@@ -178,8 +180,8 @@ public class TwinCatAdsTools
         [Description("SDO 16-bit object index (e.g. 0x6060)")] int index,
         [Description("SDO 8-bit sub-index (e.g. 0)")] int subIndex,
         [Description("Hex data string to write (e.g. '03' or '01 02')")] string dataHex,
-        [Description("AMS NetId configured on the EtherCAT master")] string amsNetId,
-        [Description("Fixed EtherCAT slave address as the ADS port (1–65534)")] int port,
+        [Description(RuntimeWriteTarget + " Specify the EtherCAT master AMS NetId.")] string amsNetId,
+        [Description("Fixed EtherCAT slave address as the ADS port (1-65534)")] int port,
         CancellationToken ct = default)
     {
         var result = await _adsService.WriteCoeSdoAsync(index, subIndex, dataHex, amsNetId, port, ct);

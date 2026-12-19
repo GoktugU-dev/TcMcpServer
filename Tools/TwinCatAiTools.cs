@@ -150,7 +150,7 @@ public class TwinCatAiTools
     }
 
     [McpServerTool(Name = "twincat_archive_solution")]
-    [Description("Create a clean ZIP archive of a TwinCAT solution, excluding build artifacts, caches, and temporary files (.vs, bin, obj, _Boot).")]
+    [Description("Create a ZIP archive of a TwinCAT solution while excluding build artifacts, local settings, common credential files, and nested archives by name. File contents are not scanned for secrets.")]
     public async Task<string> TwinCatArchiveSolution(
         [Description("Full path to the TwinCAT solution file (.sln) or solution folder")] string solutionPath,
         [Description("Optional target zip file path (defaults to SolutionName_Archive_Timestamp.zip in solution directory)")] string? outputZipPath = null,
@@ -205,8 +205,8 @@ public class TwinCatAiTools
     [Description("Add or update a persistent static AMS route to connect to a remote TwinCAT IPC/PLC.")]
     public async Task<string> TwinCatAddRoute(
         [Description("Descriptive name of the remote route (e.g. 'CX-PackagingLine')")] string name,
-        [Description("IP address or hostname of the remote controller (e.g. '192.168.1.50')")] string address,
-        [Description("AMS NetId of the remote controller (e.g. '192.168.1.50.1.1')")] string netId,
+        [Description("IP address or hostname of the remote controller (e.g. '192.0.2.50')")] string address,
+        [Description("AMS NetId of the remote controller (e.g. '192.0.2.50.1.1')")] string netId,
         [Description("Connection type (default 'TCP_IP')")] string routeType = "TCP_IP",
         CancellationToken ct = default)
     {
@@ -261,10 +261,10 @@ public class TwinCatAiTools
     }
 
     [McpServerTool(Name = "twincat_set_target_net_id")]
-    [Description("Set the target system AMS NetId for the TwinCAT solution (e.g., '192.168.1.50.1.1' or 'Local').")]
+    [Description("Set the target system AMS NetId for the TwinCAT solution (e.g., '192.0.2.50.1.1' or 'Local').")]
     public async Task<string> TwinCatSetTargetNetId(
         [Description("Full path to the TwinCAT solution file (.sln)")] string solutionPath,
-        [Description("Target AMS NetId string (e.g. '192.168.1.50.1.1' or 'Local')")] string targetNetId,
+        [Description("Target AMS NetId string (e.g. '192.0.2.50.1.1' or 'Local')")] string targetNetId,
         CancellationToken ct = default)
     {
         var result = await _aiService.SetTargetNetIdAsync(solutionPath, targetNetId, ct);

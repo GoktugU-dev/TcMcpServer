@@ -12,28 +12,23 @@ TcMcpServer connects a Model Context Protocol (MCP) client to Beckhoff TwinCAT 3
 | TwinCAT HMI | Generate a solution with an HMI application and a companion Framework Controls project. |
 | Runtime engineering | Inspect EtherCAT and NC state, manage static AMS route files, and perform authorized runtime operations. |
 
-See the [MCP tool catalog](#mcp-tool-catalog) for the complete list. The server's `tools/list` response provides argument schemas and defaults.
+See the [MCP tool catalog](#mcp-tool-catalog) for the complete list. The server's `tools/list` response lists the tools available to the current session and provides their argument schemas and defaults.
 
 ## Requirements
 
-- Windows and the .NET 10 SDK to build from source. The framework-dependent output needs the .NET 10 runtime.
+- A Windows workstation and the .NET 10 Runtime to run the framework-dependent ZIP. The `dotnet` command must be available to the MCP client. Building from source requires the .NET 10 SDK.
 - TwinCAT XAE integrated with Visual Studio or a compatible TwinCAT XAE Shell for Automation Interface tools such as solution creation and compilation. PLC source tools read and edit engineering files directly.
 - A working ADS router and a reachable target runtime for ADS operations.
 - TwinCAT HMI Engineering (TE2000) and its local Beckhoff NuGet feed to generate and build an HMI solution.
 - Node.js on `PATH` to run the repository's tests.
 
-## Build and connect
+## First-time setup on Windows
 
-Run from the repository root.
+1. Extract the entire customer ZIP to a local folder, keeping `TcMcpServer.dll`, its dependencies, runtime configuration, and license files together.
+2. Run `dotnet --list-runtimes` in PowerShell and check that `Microsoft.NETCore.App 10.0.x` is installed.
+3. Configure your client to use MCP over stdio. In the example below, replace `C:\Tools\TcMcpServer\TcMcpServer.dll` with the absolute path to the extracted DLL, then restart the client so it launches the server.
 
-```powershell
-dotnet build .\TcMcpServer.sln -c Release
-node --test Tests/plc-items.test.mjs
-```
-
-The Node.js test starts the built MCP server and checks PLC source inventory and item removal against a temporary project.
-
-Configure your MCP client to launch `dotnet` with the absolute path to the Release DLL. For clients that use an `mcpServers` object, the configuration looks like this.
+For clients that use an `mcpServers` object, start with a read-only session.
 
 ```json
 {
@@ -41,14 +36,34 @@ Configure your MCP client to launch `dotnet` with the absolute path to the Relea
         "twincat": {
             "command": "dotnet",
             "args": [
-                "C:\\work\\TcMcpServer\\bin\\Release\\net10.0-windows\\TcMcpServer.dll"
-            ]
+                "C:\\Tools\\TcMcpServer\\TcMcpServer.dll"
+            ],
+            "env": {
+                "TCMCP_READ_ONLY": "1"
+            }
         }
     }
 }
 ```
 
-Replace the example path with your checkout path. The client starts the server and communicates through stdin and stdout. Diagnostic logs go to stderr. Use the complete framework-dependent publish output, including the license files, when copying it to another development machine.
+The client runs the equivalent of `dotnet "C:\Tools\TcMcpServer\TcMcpServer.dll"` and exchanges MCP messages over stdin and stdout. Diagnostic logs go to stderr. For a source checkout, use the absolute path to `bin\Release\net10.0-windows\TcMcpServer.dll` after building.
+
+### Read-only MCP sessions
+
+`TCMCP_READ_ONLY=1` limits both tool discovery and direct calls to PLC file inspection and selected ADS diagnostics. The PLC tools list items and libraries, read source, find references, compare source, and run lint. The diagnostics read ADS state and symbols, TwinCAT System Service information, EtherCAT state and CRC counters, CoE SDOs, and NC axis state. The session blocks file edits, XAE automation, ZIP creation, ADS snapshot exports, and runtime writes. This setting overrides runtime write permissions in the server environment.
+
+Read-only sessions can return PLC source, project information, and live runtime data accessible to the Windows account that runs the MCP client. The setting applies only to this server's MCP sessions. The one-shot command-line commands follow their usual behavior.
+
+### Build from source and run tests
+
+Run these commands from the repository root.
+
+```powershell
+dotnet build .\TcMcpServer.sln -c Release
+node --test
+```
+
+The Node.js tests launch the built MCP server over stdio and use temporary PLC projects and simulated HMI template files. They cover PLC item inventory, removal, member updates, folders and references, session permissions, project archives, and HMI generation. They work without a live PLC, XAE, or TE2000 installation. Set `TCMCP_SERVER_DLL` to the absolute path to a different built or published DLL to test that copy.
 
 ### First engineering session
 
@@ -62,6 +77,8 @@ Replace the example path with your checkout path. The client starts the server a
 | Read PLC runtime state | `ads_get_state` | `amsNetId` and `port` for the verified target |
 
 Pass an absolute `.plcproj` path or its project directory as `plcProjectPath`. Pass an absolute `.sln` path as `solutionPath`. Lint checks source structure and conventions. Use the XAE build to check compilation with the active solution configuration, platform, libraries and project variant.
+
+To use the XAE tools, remove `TCMCP_READ_ONLY` from the client configuration or set it to `0`, then restart the client. Runtime writes require their own authorization settings.
 
 ### Generate an HMI solution
 
@@ -152,6 +169,8 @@ These tools work directly with PLC project files and can run without opening XAE
 | `twincat_clean_artifacts` | Remove generated artifacts and IDE caches, or preview the cleanup in dry-run mode. |
 | `twincat_generate_gitignore` | Create or update a solution's `.gitignore` with TwinCAT-specific rules. |
 
+`twincat_archive_solution` packages files under the solution folder. It skips symbolic links and junctions and filters selected names and extensions, including `.env` files, `StaticRoutes.xml`, common certificate and private key files, and existing ZIP archives. These filters work on file and folder names. Source, configuration, comments, network identifiers, and credentials stored in other files may still be present. Review the ZIP contents before sharing it.
+
 ### XAE targets and project configuration
 
 | MCP tool | What it does |
@@ -229,17 +248,19 @@ Review the [project terms](LICENSE) and include the [third-party notices](Licens
 Build a framework-dependent Windows package from the reviewed commit.
 
 ```powershell
-dotnet publish .\TcMcpServer.csproj -c Release --self-contained false -o .\bin\customer-publish
+dotnet publish .\TcMcpServer.csproj -c Release -p:CustomerDistribution=true
 ```
 
-Source deliveries should use an archive of the reviewed commit. Older Git revisions contain retired HMI development CA keys. If either CA was trusted outside development, replace it and remove the old trust from the affected hosts and clients.
+The package is `bin\customer\TcMcpServer-windows.zip`. Its root contains the server DLL, dependency and runtime configuration files, this README, and the license materials. Extract the ZIP as shown in [First-time setup on Windows](#first-time-setup-on-windows).
+
+Source deliveries should use an archive of the reviewed commit. The archive includes every tracked file in that commit. Review its contents for customer-specific configuration, personal data, and credentials before sharing it. Older Git revisions contain retired HMI development CA keys. If either CA was trusted outside development, replace it and remove the old trust from the affected hosts and clients.
 
 ## Source layout
 
 | Path | Role |
 | --- | --- |
-| [Program.cs](Program.cs) | MCP server registration, stdio transport and one-shot commands |
-| [Tools](Tools) | MCP tool definitions and argument descriptions |
-| [Services](Services) | ADS, XAE automation and PLC source operations |
-| [Core](Core) | COM thread management and process lifecycle support |
-| [Scaffolding](Scaffolding) | TwinCAT HMI generator for locally installed engineering templates |
+| `Program.cs` | MCP server registration, stdio transport and one-shot commands |
+| `Tools` | MCP tool definitions and argument descriptions |
+| `Services` | ADS, XAE automation and PLC source operations |
+| `Core` | COM thread management and process lifecycle support |
+| `Scaffolding` | TwinCAT HMI generator for locally installed engineering templates |
